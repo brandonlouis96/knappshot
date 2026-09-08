@@ -5437,7 +5437,7 @@
                 <div class="logo-icon">K</div>
                 <h1>KnappShot</h1>
             </div>
-            <p class="tagline">AI-powered photo editing with Nano Banana Pro</p>
+            <p class="tagline">AI-powered image creation and editing</p>
         </div>
 
         <!-- First-time user welcome banner -->
@@ -5485,8 +5485,11 @@
                             </optgroup>
                             <optgroup label="OpenAI">
                                 <option value="gpt-image-2" data-provider="openai">GPT Image 2</option>
+                                <option value="gpt-image-2.5-flare" data-provider="openai">GPT Image 2.5 Flare — Faster</option>
+                                <option value="gpt-image-2.5-sunburst" data-provider="openai">GPT Image 2.5 Sunburst — Precise Edits</option>
                             </optgroup>
                         </select>
+                        <div id="imageModelHint" aria-live="polite" style="display: none; font-size: 0.75rem; color: var(--text-secondary); margin-top: 6px;"></div>
                     </div>
                     <div class="config-field" id="geminiKeyField">
                         <label>Gemini API Key</label>
@@ -5625,7 +5628,7 @@
                                 <option value="flash-thinking-high">Flash (Thinking - High)</option>
                             </optgroup>
                         </select>
-                        <span class="model-select-note">For prompt generation only. Images use Google's best model.</span>
+                        <span class="model-select-note">For prompt generation only. Images use the model selected above.</span>
                     </div>
                     <div class="prompt-actions">
                         <button class="mega-prompt-editor-btn" id="megaPromptEditorBtn" title="Generate structured mega prompt">🚀 Mega Prompt</button>
@@ -5720,6 +5723,8 @@
                         <button class="option-btn" data-value="low">Low</button>
                         <button class="option-btn" data-value="medium">Med</button>
                         <button class="option-btn active" data-value="high">High</button>
+                        <button class="option-btn" data-value="xhigh" style="display: none;" disabled>Extra High</button>
+                        <button class="option-btn" data-value="max" style="display: none;" disabled>Max</button>
                         <button class="option-btn" data-value="auto">Auto</button>
                     </div>
                 </div>
@@ -6574,6 +6579,18 @@
         const enhanceBtn = $('enhanceBtn');
         const batchGrid = $('batchGrid');
 
+        function restoreModelSelection(el, savedValue, savedIndex) {
+            // Retain Gemini variants with shared values, but never let a stale
+            // index select a different model after options are added or reordered.
+            const indexedOption = Number.isInteger(savedIndex) && savedIndex >= 0
+                ? el.options[savedIndex] : null;
+            if (indexedOption && (!savedValue || indexedOption.value === savedValue)) {
+                el.selectedIndex = savedIndex;
+            } else if (savedValue && [...el.options].some(o => o.value === savedValue)) {
+                el.value = savedValue;
+            }
+        }
+
         // Persist model dropdown selections
         ['apiEndpoint', 'editorModelSelect', 'promptgenModelSelect', 'breakdownModelSelect'].forEach(id => {
             const el = $(id);
@@ -6581,11 +6598,7 @@
             // Restore from localStorage (use selectedIndex for apiEndpoint since options can share values)
             const savedIndex = Storage.get(id + '_index');
             const savedVal = Storage.get(id);
-            if (savedIndex !== null && savedIndex < el.options.length) {
-                el.selectedIndex = savedIndex;
-            } else if (savedVal && [...el.options].some(o => o.value === savedVal)) {
-                el.value = savedVal;
-            }
+            restoreModelSelection(el, savedVal, savedIndex);
             // Save on change — immediately to cloud (no debounce) so refresh doesn't lose it
             el.addEventListener('change', () => {
                 Storage.set(id, el.value);
@@ -6610,18 +6623,50 @@
             return getSelectedProvider() === 'openai';
         }
 
+        function getOpenAIModelCapabilities(modelId = apiEndpointInput.value) {
+            const is25 = ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'].includes(modelId);
+            return {
+                qualities: is25 ? ['low', 'medium', 'high', 'xhigh', 'max', 'auto'] : ['low', 'medium', 'high', 'auto'],
+                // 2.5 launch docs confirm Image API support, but do not confirm Batch.
+                batch: modelId === 'gpt-image-2',
+                hint: is25
+                    ? (modelId.endsWith('flare')
+                        ? 'Fast, high-quality generation and editing.'
+                        : 'Precise generation and editing; allow more time for detailed work.') +
+                      ' Extra High and Max can take longer and cost more. Batch support is not yet confirmed; use Single mode.'
+                    : ''
+            };
+        }
+
+        function getOpenAIQuality(modelId = apiEndpointInput.value) {
+            const quality = state.selectedQuality || 'high';
+            return getOpenAIModelCapabilities(modelId).qualities.includes(quality) ? quality : 'high';
+        }
+
         function updateProviderUI() {
             const isOAI = isOpenAIModel();
             $('geminiKeyField').style.display = isOAI ? 'none' : '';
             $('openaiKeyField').style.display = isOAI ? '' : 'none';
             $('qualityGroup').style.display = isOAI ? '' : 'none';
+            const capabilities = getOpenAIModelCapabilities();
+            const hint = isOAI ? capabilities.hint : '';
+            $('imageModelHint').textContent = hint;
+            $('imageModelHint').style.display = hint ? '' : 'none';
+            $('qualityButtons').querySelectorAll('.option-btn').forEach(btn => {
+                const supported = capabilities.qualities.includes(btn.dataset.value);
+                btn.disabled = !supported;
+                btn.style.display = supported ? '' : 'none';
+            });
+            if (isOAI) setOptionButton('qualityButtons', getOpenAIQuality(), 'selectedQuality');
 
-            // Update mode hint for the selected provider
-            if (isOAI && state.mode === 'batch') {
-                $('modeHint').innerHTML = 'OpenAI Batch API: 50% cheaper, async processing (up to 24h)';
-            } else if (!isOAI && state.mode === 'batch') {
-                $('modeHint').innerHTML = 'Batch API: 50% cheaper, async processing (up to 24h)';
+            const batchButton = $('modeButtons').querySelector('[data-value="batch"]');
+            batchButton.disabled = isOAI && !capabilities.batch;
+            batchButton.style.opacity = batchButton.disabled ? '0.4' : '';
+            batchButton.title = batchButton.disabled ? 'Batch support is not yet confirmed for this model. Use Single mode.' : '';
+            if (batchButton.disabled && state.mode === 'batch') {
+                setOptionButton('modeButtons', 'single', 'mode');
             }
+            toggleBatchMode();
 
             // Disable unsupported aspect ratios for OpenAI (max 3:1)
             $('aspectRatioButtons').querySelectorAll('.aspect-btn').forEach(btn => {
@@ -7425,11 +7470,8 @@
                         updateReviewUI();
                     }
                     // Restore model dropdown selections from cloud
-                    if (settings.imageModelIndex !== undefined && settings.imageModelIndex < apiEndpointInput.options.length) {
-                        apiEndpointInput.selectedIndex = settings.imageModelIndex;
-                    } else if (settings.imageModel) {
-                        apiEndpointInput.value = settings.imageModel;
-                    }
+                    restoreModelSelection(apiEndpointInput, settings.imageModel, settings.imageModelIndex);
+                    updateProviderUI();
                     if (settings.editorModel) $('editorModelSelect').value = settings.editorModel;
                     if (settings.promptgenModel) $('promptgenModelSelect').value = settings.promptgenModel;
                     if (settings.breakdownModel) $('breakdownModelSelect').value = settings.breakdownModel;
@@ -7657,7 +7699,7 @@
         // ========== OPTION BUTTONS ==========
         function setupOptionButtons(containerId, stateKey, parser = v => v) {
             $(containerId).addEventListener('click', e => {
-                if (e.target.classList.contains('option-btn')) {
+                if (e.target.classList.contains('option-btn') && !e.target.disabled) {
                     $(containerId).querySelectorAll('.option-btn').forEach(b => b.classList.remove('active'));
                     e.target.classList.add('active');
                     state[stateKey] = parser(e.target.dataset.value);
@@ -9458,30 +9500,24 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
         function getOpenAISize(aspectRatio, resolution) {
             const [aw, ah] = aspectRatio.split(':').map(Number);
             const ratio = aw / ah;
-            if (ratio > 3 || ratio < 1/3) return null;
+            if (!Number.isFinite(ratio) || aw <= 0 || ah <= 0 || ratio > 3 || ratio < 1/3) return null;
 
             const maxDimByRes = { '1K': 1024, '2K': 2048, '4K': 3840 };
             const maxDim = maxDimByRes[resolution] || 1024;
             const minPixels = 655360;
-
-            let width, height;
-            if (aw >= ah) {
-                width = Math.round(maxDim / 16) * 16;
-                height = Math.round((maxDim * ah / aw) / 16) * 16;
-            } else {
-                height = Math.round(maxDim / 16) * 16;
-                width = Math.round((maxDim * aw / ah) / 16) * 16;
-            }
-
-            // Scale up if below OpenAI minimum pixel count
+            const maxPixels = 8294400;
+            // A 3840px square exceeds the pixel budget. Fit the requested ratio
+            // inside both the edge limit and the total area allowed by GPT Image.
+            const pixels = Math.max(minPixels, Math.min(maxPixels, maxDim * maxDim / Math.max(ratio, 1 / ratio)));
+            let width = Math.floor(Math.sqrt(pixels * ratio) / 16) * 16;
+            let height = Math.floor(Math.sqrt(pixels / ratio) / 16) * 16;
             while (width * height < minPixels) {
-                const scale = Math.sqrt(minPixels / (width * height)) * 1.05;
-                width = Math.round(width * scale / 16) * 16;
-                height = Math.round(height * scale / 16) * 16;
+                if (width / height < ratio) width += 16;
+                else height += 16;
             }
-
-            width = Math.min(width, 3840);
-            height = Math.min(height, 3840);
+            // Rounding near 3:1 must not push a dimension outside the ratio limit.
+            if (width > height * 3) width = height * 3;
+            if (height > width * 3) height = width * 3;
             return `${width}x${height}`;
         }
 
@@ -9503,7 +9539,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             );
             if (!size) throw new Error('This aspect ratio is not supported by OpenAI (max 3:1)');
 
-            const quality = state.selectedQuality || 'high';
+            const quality = getOpenAIQuality(modelId);
             const n = options.n || 1;
             const isEdit = images && images.length > 0;
             let response;
@@ -9515,6 +9551,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 formData.append('n', String(n));
                 formData.append('size', size);
                 formData.append('quality', quality);
+                formData.append('output_format', 'png');
 
                 images.forEach((img, i) => {
                     const blob = base64ToBlob(img.base64, img.mimeType);
@@ -9566,8 +9603,10 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             if (!usage) return null;
             const imageIn = (usage.input_tokens_details?.image_tokens || 0) * 8.0 / 1e6;
             const textIn = (usage.input_tokens_details?.text_tokens || 0) * 5.0 / 1e6;
-            const imageOut = (usage.output_tokens_details?.image_tokens || 0) * 30.0 / 1e6;
-            const textOut = (usage.output_tokens_details?.text_tokens || 0) * 10.0 / 1e6;
+            // All supported GPT Image models share these token rates and output
+            // images only. Some Images API responses omit output_tokens_details.
+            const imageOut = (usage.output_tokens_details?.image_tokens ?? usage.output_tokens ?? 0) * 30.0 / 1e6;
+            const textOut = 0;
             const total = imageIn + textIn + imageOut + textOut;
             return { total, imageIn, textIn, imageOut, textOut };
         }
@@ -9831,6 +9870,10 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
         }
 
         async function submitOpenAIBatch(imagesToProcess, prompt) {
+            if (!getOpenAIModelCapabilities().batch) {
+                showStatus('Batch support is not yet confirmed for this model. Use Single mode, or choose GPT Image 2 for Batch.', 'error');
+                return;
+            }
             const apiKey = $('openaiApiKey').value.trim();
             if (!apiKey) { showStatus('Enter your OpenAI API key', 'error'); return; }
 
@@ -9841,7 +9884,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             const displayName = userLabel || `KnappShot batch - ${new Date().toLocaleString()}`;
             const modelId = apiEndpointInput.value;
             const size = getOpenAISize(state.selectedAspectRatio, state.selectedResolution);
-            const quality = state.selectedQuality || 'high';
+            const quality = getOpenAIQuality(modelId);
             const requestCount = state.selectedGenerationCount || 1;
             const endpoint = allInputImages.length > 0 ? '/v1/images/edits' : '/v1/images/generations';
             const uploadedImageFileIds = [];
@@ -10548,6 +10591,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             toggleBatchMode();
 
             // Switch to editor tab
+            updateProviderUI();
             document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
             document.querySelectorAll('.tab-content').forEach(tc => tc.classList.remove('active'));
             const editorTab = document.querySelector('.tab[data-tab="editor"]');
