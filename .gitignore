@@ -27,6 +27,7 @@ npm-debug.log*
 
 # Cache
 .cache/
+.vite/
 
 # Claude Code
 .claude/

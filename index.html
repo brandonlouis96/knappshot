@@ -37,6 +37,7 @@
             --color-purple: #7c3aed;
             --color-pink: #ec4899;
             --color-amber: #f59e0b;
+            --color-queue-warning: #fbbf24;
             --color-green: #10b981;
             --color-green-dark: #059669;
             --color-red: #ef4444;
@@ -50,6 +51,7 @@
         }
 
         [data-theme="light"] {
+            --color-queue-warning: #92400e;
             --bg-primary: #f5f5f7;
             --bg-secondary: rgba(0,0,0,0.02);
             --bg-tertiary: rgba(255,255,255,0.9);
@@ -3667,6 +3669,19 @@
             display: none;
         }
 
+        .queue-pricing-warning {
+            padding: 10px 12px;
+            border: 1px solid var(--color-queue-warning);
+            border-radius: 8px;
+            color: var(--color-queue-warning);
+            background: rgba(245, 158, 11, 0.08);
+            font-size: 0.8rem;
+            line-height: 1.5;
+        }
+
+        .queue-action-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+        .queue-item-meta { flex-wrap: wrap; }
+
         .queue-header {
             display: flex;
             align-items: center;
@@ -3860,14 +3875,17 @@
         .queue-item-actions {
             display: flex;
             gap: 6px;
+            flex-shrink: 0;
         }
 
         .queue-action-btn {
-            width: 28px;
-            height: 28px;
-            border: none;
+            min-width: 28px;
+            min-height: 32px;
+            padding: 6px 10px;
+            white-space: nowrap;
+            border: 1px solid var(--border-medium);
             border-radius: 6px;
-            background: var(--bg-tertiary);
+            background: var(--bg-overlay);
             color: var(--text-secondary);
             cursor: pointer;
             display: flex;
@@ -3897,6 +3915,8 @@
 
         .queue-progress-info {
             display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
             justify-content: space-between;
             align-items: center;
             margin-bottom: 8px;
@@ -5562,7 +5582,7 @@
                     <!-- Batch Mode Preview -->
                     <div class="batch-grid" id="batchGrid" style="display: none;"></div>
 
-                    <!-- Queue Panel (Batch Mode) -->
+                    <!-- Standard-price generation queue -->
                     <div class="queue-panel hidden" id="queuePanel">
                         <div class="queue-header" onclick="toggleQueuePanel()">
                             <div class="queue-header-left">
@@ -5572,11 +5592,17 @@
                             <span class="queue-toggle-icon">▼</span>
                         </div>
                         <div class="queue-content">
+                            <p class="queue-pricing-warning" role="note">Standard API pricing applies. No 50% Batch API discount. Keep this tab open while the queue runs; refreshing clears unfinished jobs. Completed images are saved to Review.</p>
+                            <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px;">
+                                <button class="queue-action-btn" id="queuePauseBtn" onclick="pauseQueue()" disabled>Pause after current</button>
+                                <button class="queue-action-btn" id="queueResumeBtn" onclick="resumeQueue()" title="Resume pending jobs with your current OpenAI API key" disabled>Resume Queue</button>
+                                <button class="queue-action-btn" id="queueClearBtn" onclick="clearFinishedQueue()" disabled>Clear Finished</button>
+                            </div>
                             <div class="queue-empty" id="queueEmpty">
                                 <div class="queue-empty-icon">📋</div>
                                 <div>Queue is empty</div>
                                 <div style="font-size: 0.8rem; margin-top: 4px; color: var(--text-muted);">
-                                    Add images in batch mode to start
+                                    Choose Queue mode and add generations to start
                                 </div>
                             </div>
                             <div class="queue-list" id="queueList"></div>
@@ -5728,7 +5754,7 @@
                         <button class="option-btn" data-value="auto">Auto</button>
                     </div>
                 </div>
-                <div class="option-group">
+                <div class="option-group" id="generationCountGroup">
                     <label>Generations</label>
                     <div class="option-buttons" id="generationCountButtons">
                         <button class="option-btn active" data-value="1">1</button>
@@ -5737,17 +5763,22 @@
                         <button class="option-btn" data-value="4">4</button>
                     </div>
                 </div>
+                <div class="option-group" id="queueGenerationGroup" style="display: none;">
+                    <label for="queueGenerationCount">Images to Queue</label>
+                    <input id="queueGenerationCount" type="number" min="1" max="50" step="1" value="4" aria-describedby="modeHint" style="width: 90px; padding: 8px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); color: var(--text-primary);">
+                </div>
                 <div class="option-group">
                     <label>Mode</label>
                     <div class="option-buttons" id="modeButtons">
                         <button class="option-btn active" data-value="single">Single</button>
+                        <button class="option-btn" data-value="queue" style="display: none;" disabled>Queue · Standard Price</button>
                         <button class="option-btn" data-value="batch">Batch</button>
                     </div>
                     <div class="mode-hint" id="modeHint" style="display: none; font-size: 0.75rem; color: var(--color-green); margin-top: 4px;">
                         Batch API: 50% cheaper, async processing (up to 24h)
                     </div>
                     <div id="batchLabelGroup" style="display: none; margin-top: 8px;">
-                        <label style="font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 4px; display: block;">Batch Label</label>
+                        <label id="jobLabelCaption" style="font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 4px; display: block;">Batch Label</label>
                         <input type="text" id="batchLabelInput" placeholder="e.g. Product shots - blue background" style="width: 100%; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-secondary); color: var(--text-primary); font-size: 0.85rem; box-sizing: border-box;">
                     </div>
                 </div>
@@ -5791,10 +5822,12 @@
                                 <label style="font-size: 0.8rem; color: var(--text-secondary);">Mode:</label>
                                 <div class="option-buttons" id="jsonModeButtons" style="display: inline-flex;">
                                     <button class="option-btn" data-value="single" onclick="setJsonMode('single')">Single</button>
+                                    <button class="option-btn" data-value="queue" onclick="setJsonMode('queue')" style="display: none;" disabled>Queue · Standard Price</button>
                                     <button class="option-btn active" data-value="batch" onclick="setJsonMode('batch')">Batch</button>
                                 </div>
                             </div>
                         </div>
+                        <p id="jsonQueueWarning" class="queue-pricing-warning" style="display: none;" role="note">Standard API pricing applies. No 50% Batch API discount. Each job's generations run as regular requests. Keep this tab open until the queue finishes.</p>
                         <button class="submit-btn" id="jsonSubmitBtn" onclick="executeJsonImport()" style="margin-top: 12px;">
                             <span>Submit All Jobs</span>
                         </button>
@@ -6540,11 +6573,9 @@
             currentMegaPrompt: null,
             // Queue system
             queue: [],
-            queueHistory: [],
-            avgProcessingTime: 15000,
             isProcessing: false,
             currentQueueItem: null,
-            queueTimerInterval: null,
+            queuePauseRequested: false,
             // Review system
             reviewItems: Storage.get('reviewItems', []),
             reviewSelectMode: false,
@@ -6629,11 +6660,12 @@
                 qualities: is25 ? ['low', 'medium', 'high', 'xhigh', 'max', 'auto'] : ['low', 'medium', 'high', 'auto'],
                 // 2.5 launch docs confirm Image API support, but do not confirm Batch.
                 batch: modelId === 'gpt-image-2',
+                queue: is25 || modelId === 'gpt-image-2',
                 hint: is25
                     ? (modelId.endsWith('flare')
                         ? 'Fast, high-quality generation and editing.'
                         : 'Precise generation and editing; allow more time for detailed work.') +
-                      ' Extra High and Max can take longer and cost more. Batch support is not yet confirmed; use Single mode.'
+                      ' Extra High and Max can take longer and cost more. Use Queue for multiple images at standard pricing; Batch API is not supported.'
                     : ''
             };
         }
@@ -6660,13 +6692,17 @@
             if (isOAI) setOptionButton('qualityButtons', getOpenAIQuality(), 'selectedQuality');
 
             const batchButton = $('modeButtons').querySelector('[data-value="batch"]');
+            const queueButton = $('modeButtons').querySelector('[data-value="queue"]');
+            queueButton.disabled = !isOAI || !capabilities.queue;
+            queueButton.style.display = queueButton.disabled ? 'none' : '';
             batchButton.disabled = isOAI && !capabilities.batch;
             batchButton.style.opacity = batchButton.disabled ? '0.4' : '';
-            batchButton.title = batchButton.disabled ? 'Batch support is not yet confirmed for this model. Use Single mode.' : '';
-            if (batchButton.disabled && state.mode === 'batch') {
+            batchButton.title = batchButton.disabled ? 'Batch API is not supported for this model. Use Queue at standard pricing.' : '';
+            if ((batchButton.disabled && state.mode === 'batch') || (queueButton.disabled && state.mode === 'queue')) {
                 setOptionButton('modeButtons', 'single', 'mode');
             }
             toggleBatchMode();
+            updateJsonModeUI();
 
             // Disable unsupported aspect ratios for OpenAI (max 3:1)
             $('aspectRatioButtons').querySelectorAll('.aspect-btn').forEach(btn => {
@@ -7715,18 +7751,27 @@
 
         function toggleBatchMode() {
             const isBatch = state.mode === 'batch';
+            const isQueue = state.mode === 'queue';
             batchGrid.style.display = 'none';
-            $('modeHint').style.display = isBatch ? 'block' : 'none';
-            $('batchLabelGroup').style.display = isBatch ? 'block' : 'none';
-            submitBtn.querySelector('span').textContent = isBatch ? 'Submit Batch' : 'Generate Edit';
+            $('modeHint').style.display = isBatch || isQueue ? 'block' : 'none';
+            $('modeHint').classList.toggle('queue-pricing-warning', isQueue);
+            $('modeHint').style.color = isQueue ? 'var(--color-queue-warning)' : 'var(--color-green)';
+            $('generationCountGroup').style.display = isQueue ? 'none' : '';
+            $('queueGenerationGroup').style.display = isQueue ? '' : 'none';
+            $('batchLabelGroup').style.display = isBatch || isQueue ? 'block' : 'none';
+            $('jobLabelCaption').textContent = isQueue ? 'Queue Label' : 'Batch Label';
+            submitBtn.querySelector('span').textContent = isBatch ? 'Submit Batch' : isQueue ? 'Add to Queue · Standard Price' : 'Generate Edit';
 
-            if (isBatch && isOpenAIModel()) {
+            if (isQueue) {
+                $('modeHint').textContent = 'Standard API pricing applies. No 50% Batch API discount. Requests run one at a time. Keep this tab open; refreshing clears unfinished jobs.';
+            } else if (isBatch && isOpenAIModel()) {
                 $('modeHint').innerHTML = 'OpenAI Batch API: 50% cheaper, async processing (up to 24h)';
             } else if (isBatch) {
                 $('modeHint').innerHTML = 'Batch API: 50% cheaper, async processing (up to 24h)';
             }
 
-            hideQueuePanel();
+            if (isQueue || state.queue.length > 0) showQueuePanel();
+            else hideQueuePanel();
         }
 
         // ========== FILE UPLOAD ==========
@@ -9086,7 +9131,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             closeModal('exportModal');
         });
 
-        // ========== QUEUE SYSTEM ==========
+        // ========== STANDARD-PRICE OPENAI QUEUE ==========
         const queuePanel = $('queuePanel');
         const queueList = $('queueList');
         const queueEmpty = $('queueEmpty');
@@ -9095,331 +9140,252 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
         const queueProgressText = $('queueProgressText');
         const queueProgressPercent = $('queueProgressPercent');
         const queueProgressFill = $('queueProgressFill');
+        // Credentials and pending image inputs stay in memory, never queue storage.
+        const queueCredentials = new Map();
+        let queueRetryWake = null;
 
-        function toggleQueuePanel() {
-            queuePanel.classList.toggle('collapsed');
-        }
+        function toggleQueuePanel() { queuePanel.classList.toggle('collapsed'); }
+        function showQueuePanel() { queuePanel.classList.remove('hidden'); }
+        function hideQueuePanel() { queuePanel.classList.add('hidden'); }
 
-        function showQueuePanel() {
-            queuePanel.classList.remove('hidden');
-        }
+        function enqueueOpenAIImages(prompt, imagesToProcess, count, options = {}) {
+            const model = options.model || apiEndpointInput.value;
+            const apiKey = (options.apiKey ?? $('openaiApiKey').value).trim();
+            if (!getOpenAIModelCapabilities(model).queue) throw new Error('Choose an OpenAI image model for Queue mode');
+            if (!apiKey) throw new Error('Enter your OpenAI API key');
+            if (!prompt.trim()) throw new Error('Enter a prompt');
+            if (!Number.isInteger(count) || count < 1 || count > 50) throw new Error('Choose a whole number from 1 to 50 images');
+            const aspectRatio = options.aspectRatio || state.selectedAspectRatio;
+            const resolution = options.resolution || state.selectedResolution;
+            if (!getOpenAISize(aspectRatio, resolution)) throw new Error('This aspect ratio is not supported by OpenAI (max 3:1)');
+            const quality = options.quality || getOpenAIQuality(model);
+            if (!getOpenAIModelCapabilities(model).qualities.includes(quality)) throw new Error('Unsupported quality setting');
 
-        function hideQueuePanel() {
-            queuePanel.classList.add('hidden');
-        }
-
-        function addToQueue(imageBase64, imageMimeType, prompt) {
-            const item = {
-                id: Date.now().toString() + Math.random().toString(36).substr(2, 9),
-                imageBase64,
-                imageMimeType,
-                prompt,
-                status: 'pending',
-                addedAt: Date.now(),
-                startedAt: null,
-                completedAt: null,
-                estimatedComplete: null,
-                result: null,
-                error: null
-            };
-            state.queue.push(item);
+            // Capture the complete request now; later editor changes must not
+            // change jobs already accepted into the queue.
+            const images = [...imagesToProcess, ...state.referenceImages.filter(r => r.base64)]
+                .map(img => ({ base64: img.base64, mimeType: img.mimeType || 'image/png' }));
+            const fullPrompt = buildFullPrompt(prompt, 'openai');
+            const batchLabel = options.batchLabel ?? ($('batchLabelInput').value.trim() || null);
+            const fileLabel = options.fileLabel ?? ($('fileLabelInput').value.trim() || null);
+            const originalImage = imagesToProcess[0]?.base64
+                ? `data:${imagesToProcess[0].mimeType || 'image/png'};base64,${imagesToProcess[0].base64}` : null;
+            const ids = [];
+            for (let i = 0; i < count; i++) {
+                const id = crypto.randomUUID();
+                state.queue.push({
+                    id, prompt, fullPrompt, images, model, quality, aspectRatio, resolution,
+                    batchLabel, fileLabel, originalImage, status: 'pending',
+                    result: null, error: null, cost: null, attempt: 0
+                });
+                queueCredentials.set(id, apiKey);
+                ids.push(id);
+            }
+            showQueuePanel();
+            queuePanel.classList.remove('collapsed');
             updateQueueUI();
-            return item.id;
+            if (options.start !== false && !state.queuePauseRequested) void processQueue();
+            return ids;
         }
 
         function removeFromQueue(id) {
-            const index = state.queue.findIndex(item => item.id === id);
-            if (index !== -1 && state.queue[index].status === 'pending') {
-                state.queue.splice(index, 1);
-                updateQueueUI();
-            }
+            state.queue = state.queue.filter(item => item.id !== id || item.status !== 'pending');
+            if (!state.queue.some(item => item.id === id)) queueCredentials.delete(id);
+            updateQueueUI();
         }
 
         function moveQueueItem(id, direction) {
             const index = state.queue.findIndex(item => item.id === id);
-            if (index === -1 || state.queue[index].status !== 'pending') return;
-
-            const newIndex = direction === 'up' ? index - 1 : index + 1;
-            if (newIndex < 0 || newIndex >= state.queue.length) return;
-            if (state.queue[newIndex].status !== 'pending') return;
-
-            [state.queue[index], state.queue[newIndex]] = [state.queue[newIndex], state.queue[index]];
+            const next = direction === 'up' ? index - 1 : index + 1;
+            if (state.queue[index]?.status !== 'pending' || state.queue[next]?.status !== 'pending') return;
+            [state.queue[index], state.queue[next]] = [state.queue[next], state.queue[index]];
             updateQueueUI();
         }
 
-        function updateQueueUI() {
-            const pendingItems = state.queue.filter(i => i.status === 'pending' || i.status === 'processing');
-            queueCount.textContent = pendingItems.length;
+        function clearFinishedQueue() {
+            // Retain generated-but-unsaved results so they can be saved without
+            // another paid request.
+            state.queue = state.queue.filter(item => !['completed', 'failed'].includes(item.status) || (item.result && item.status !== 'completed'));
+            updateQueueUI();
+        }
 
-            if (state.queue.length === 0) {
-                queueEmpty.style.display = 'block';
-                queueList.innerHTML = '';
-                queueProgressBar.style.display = 'none';
-            } else {
-                queueEmpty.style.display = 'none';
-                renderQueueList();
-                updateQueueProgress();
-            }
+        function pauseQueue() {
+            state.queuePauseRequested = true;
+            if (queueRetryWake) queueRetryWake();
+            updateQueueUI();
+        }
+
+        function resumeQueue() {
+            const apiKey = $('openaiApiKey').value.trim();
+            if (!apiKey) { showStatus('Enter your OpenAI API key before resuming', 'error'); return; }
+            for (const item of state.queue.filter(i => i.status === 'pending')) queueCredentials.set(item.id, apiKey);
+            return processQueue();
+        }
+
+        function retryQueueItem(id) {
+            const item = state.queue.find(item => item.id === id && item.status === 'failed');
+            if (!item) return;
+            const apiKey = $('openaiApiKey').value.trim();
+            if (!item.result && !apiKey) { showStatus('Enter your OpenAI API key before retrying', 'error'); return; }
+            queueCredentials.set(id, apiKey);
+            item.status = 'pending';
+            item.error = null;
+            updateQueueUI();
+            if (!state.queuePauseRequested) return processQueue();
+        }
+
+        function updateQueueUI() {
+            const pending = state.queue.filter(i => i.status === 'pending').length;
+            const completed = state.queue.filter(i => i.status === 'completed').length;
+            const failed = state.queue.filter(i => i.status === 'failed').length;
+            const total = state.queue.length;
+            queueCount.textContent = pending + state.queue.filter(i => i.status === 'processing').length;
+            queueEmpty.style.display = total ? 'none' : 'block';
+            queueProgressBar.style.display = total ? 'block' : 'none';
+            $('queuePauseBtn').disabled = !state.isProcessing || state.queuePauseRequested;
+            $('queuePauseBtn').textContent = state.queuePauseRequested && state.isProcessing ? 'Pausing…' : 'Pause after current';
+            $('queueResumeBtn').disabled = state.isProcessing || !pending;
+            $('queueClearBtn').disabled = !state.queue.some(i => i.status === 'completed' || (i.status === 'failed' && !i.result));
+            const percent = total ? Math.round((completed + failed) / total * 100) : 0;
+            const prefix = state.isProcessing ? (state.queuePauseRequested ? 'Pausing' : 'Running') : pending ? 'Paused' : 'Finished';
+            queueProgressText.textContent = `${prefix} · ${completed} saved to Review · ${failed} failed · ${pending} waiting`;
+            queueProgressPercent.textContent = `${percent}%`;
+            queueProgressFill.style.width = `${percent}%`;
+            const cost = state.queue.reduce((sum, item) => sum + (item.cost?.total || 0), 0);
+            if (cost) queueProgressText.textContent += ` · est. $${cost.toFixed(4)} (standard price)`;
+            renderQueueList();
         }
 
         function renderQueueList() {
-            queueList.innerHTML = state.queue.map((item, index) => {
-                const statusClass = item.status;
-                const pendingIndex = state.queue.filter((i, idx) => idx < index && i.status === 'pending').length;
-                const eta = item.status === 'pending' ? formatETA(calculateETA(pendingIndex + 1)) : '';
-
-                let statusHtml = '';
-                if (item.status === 'pending') {
-                    statusHtml = `<span class="queue-status pending">Pending</span>`;
-                } else if (item.status === 'processing') {
-                    statusHtml = `<span class="queue-status processing"><span class="queue-status-spinner"></span> Processing</span>`;
-                } else if (item.status === 'completed') {
-                    statusHtml = `<span class="queue-status completed">Done</span>`;
-                } else if (item.status === 'failed') {
-                    statusHtml = `<span class="queue-status failed">Failed</span>`;
-                }
-
-                const canModify = item.status === 'pending';
-
+            queueList.innerHTML = state.queue.map(item => {
+                const pending = item.status === 'pending';
+                const label = item.status === 'processing' ? (item.retrying ? 'Waiting to retry' : 'Generating') :
+                    item.status === 'completed' ? 'Saved to Review' : item.status === 'failed' ? 'Failed' : 'Pending';
+                const thumbnail = item.result || item.originalImage;
                 return `
-                    <div class="queue-item ${statusClass}" data-id="${item.id}">
-                        <img class="queue-item-thumb" src="data:${item.imageMimeType};base64,${item.imageBase64}" alt="Queue item">
+                    <div class="queue-item ${item.status}" data-id="${item.id}">
+                        ${thumbnail ? `<img class="queue-item-thumb" src="${escapeHtml(thumbnail)}" alt="Queued image">` : '<span class="queue-item-thumb" aria-hidden="true">✨</span>'}
                         <div class="queue-item-info">
-                            <div class="queue-item-prompt">${item.prompt || 'No prompt'}</div>
+                            <div class="queue-item-prompt">${escapeHtml(item.prompt)}</div>
                             <div class="queue-item-meta">
-                                ${statusHtml}
-                                ${eta ? `<span class="queue-eta countdown" data-eta="${calculateETA(pendingIndex + 1)}">${eta}</span>` : ''}
+                                <span class="queue-status ${item.status}">${item.status === 'processing' ? '<span class="queue-status-spinner"></span>' : ''}${label}</span>
+                                <span>${escapeHtml(item.model)} · ${escapeHtml(item.quality)} · ${escapeHtml(item.aspectRatio)} · ${escapeHtml(item.resolution)}</span>
                             </div>
+                            ${item.error ? `<div style="color: var(--color-red); font-size: 0.75rem; margin-top: 5px;">${escapeHtml(item.error)}</div>` : ''}
                         </div>
                         <div class="queue-item-actions">
-                            ${canModify ? `
+                            ${pending ? `
                                 <button class="queue-action-btn" onclick="moveQueueItem('${item.id}', 'up')" title="Move up">↑</button>
                                 <button class="queue-action-btn" onclick="moveQueueItem('${item.id}', 'down')" title="Move down">↓</button>
                                 <button class="queue-action-btn remove" onclick="removeFromQueue('${item.id}')" title="Remove">×</button>
                             ` : ''}
+                            ${item.status === 'failed' ? `<button class="queue-action-btn" onclick="retryQueueItem('${item.id}')" title="${item.result ? 'Save the existing image without generating again' : 'Retry with your current API key at standard pricing'}">${item.result ? 'Retry Save' : 'Retry'}</button>` : ''}
                         </div>
-                    </div>
-                `;
+                    </div>`;
             }).join('');
         }
 
-        function updateQueueProgress() {
-            const total = state.queue.length;
-            const completed = state.queue.filter(i => i.status === 'completed' || i.status === 'failed').length;
-            const processing = state.queue.filter(i => i.status === 'processing').length;
-
-            if (state.isProcessing || processing > 0) {
-                queueProgressBar.style.display = 'block';
-                const percent = Math.round((completed / total) * 100);
-                queueProgressText.textContent = `Processing ${completed + 1} of ${total}`;
-                queueProgressPercent.textContent = `${percent}%`;
-                queueProgressFill.style.width = `${percent}%`;
-            } else if (completed === total && total > 0) {
-                queueProgressBar.style.display = 'block';
-                queueProgressText.textContent = `Completed ${total} of ${total}`;
-                queueProgressPercent.textContent = '100%';
-                queueProgressFill.style.width = '100%';
-            } else {
-                queueProgressBar.style.display = 'none';
-            }
+        function isOpenAIQuotaError(error) {
+            return ['insufficient_quota', 'billing_hard_limit_reached', 'billing_not_active', 'billing_limit_reached'].includes(error.code) ||
+                /billing|quota/i.test(error.message || '');
         }
 
-        function calculateETA(queuePosition) {
-            const itemsAhead = queuePosition;
-            const estimatedMs = itemsAhead * state.avgProcessingTime;
-            return Date.now() + estimatedMs;
+        function waitForQueueRetry(ms) {
+            return new Promise(resolve => {
+                const finish = () => { clearTimeout(timer); queueRetryWake = null; resolve(); };
+                const timer = setTimeout(finish, ms);
+                queueRetryWake = finish;
+            });
         }
 
-        function formatETA(etaTimestamp) {
-            const remaining = Math.max(0, etaTimestamp - Date.now());
-            const seconds = Math.floor(remaining / 1000);
-            const minutes = Math.floor(seconds / 60);
-            const secs = seconds % 60;
-
-            if (minutes > 0) {
-                return `~${minutes}:${secs.toString().padStart(2, '0')}`;
-            }
-            return `~${secs}s`;
-        }
-
-        function updateAvgProcessingTime(actualTime) {
-            state.avgProcessingTime = Math.round((state.avgProcessingTime * 0.7) + (actualTime * 0.3));
-            state.queueHistory.push(actualTime);
-            if (state.queueHistory.length > 20) state.queueHistory.shift();
-        }
-
-        function startQueueTimer() {
-            if (state.queueTimerInterval) return;
-            state.queueTimerInterval = setInterval(() => {
-                const etaElements = document.querySelectorAll('.queue-eta.countdown');
-                etaElements.forEach(el => {
-                    const eta = parseInt(el.dataset.eta);
-                    if (eta) {
-                        el.textContent = formatETA(eta);
-                    }
-                });
-            }, 1000);
-        }
-
-        function stopQueueTimer() {
-            if (state.queueTimerInterval) {
-                clearInterval(state.queueTimerInterval);
-                state.queueTimerInterval = null;
+        async function generateQueuedImage(item, apiKey) {
+            for (let attempt = 1; attempt <= 3; attempt++) {
+                item.attempt = attempt;
+                item.retrying = false;
+                updateQueueUI();
+                try {
+                    return await openAIGenerate(item.fullPrompt, item.images, {
+                        apiKey, model: item.model, quality: item.quality,
+                        aspectRatio: item.aspectRatio, resolution: item.resolution, n: 1
+                    });
+                } catch (error) {
+                    // Do not replay ambiguous network failures, quota failures,
+                    // or rejected prompts. Only explicit transient API failures.
+                    const retryable = !isOpenAIQuotaError(error) && error.type !== 'image_generation_user_error' &&
+                        (error.status === 429 || error.status >= 500);
+                    if (!retryable || attempt === 3) throw error;
+                    if (state.queuePauseRequested) return null;
+                    item.retrying = true;
+                    updateQueueUI();
+                    await waitForQueueRetry(Math.max(5000 * attempt, Math.min(error.retryAfterMs || 0, 120000)));
+                    if (state.queuePauseRequested) return null;
+                }
             }
         }
 
         async function processQueue() {
-            if (state.isProcessing || state.queue.length === 0) return;
-
-            const pendingItems = state.queue.filter(i => i.status === 'pending');
-            if (pendingItems.length === 0) return;
-
+            if (state.isProcessing || !state.queue.some(i => i.status === 'pending')) return;
             state.isProcessing = true;
-            startQueueTimer();
+            state.queuePauseRequested = false;
             showQueuePanel();
-
-            const endpoint = apiEndpointInput.value;
-            const apiKey = apiKeyInput.value;
-            const systemInstructions = $('systemInstructions').value.trim();
-
-            for (const item of state.queue) {
-                if (item.status !== 'pending') continue;
-
-                item.status = 'processing';
-                item.startedAt = Date.now();
-                state.currentQueueItem = item;
-                updateQueueUI();
-
-                try {
-                    const aspectMap = {
-                        '1:1': 'square (1:1)',
-                        '16:9': 'widescreen (16:9)',
-                        '9:16': 'portrait (9:16)',
-                        '4:3': 'landscape (4:3)',
-                        '3:4': 'portrait (3:4)',
-                        '4:5': 'portrait (4:5)',
-                        '3:2': 'landscape (3:2)',
-                        '2:3': 'portrait (2:3)'
-                    };
-                    const resolutionMap = {
-                        '1K': '1024x1024 pixels',
-                        '2K': '2048x2048 pixels',
-                        '4K': '4096x4096 pixels'
-                    };
-
-                    let fullPrompt = '';
-                    if (systemInstructions) {
-                        fullPrompt = `[System Instructions: ${systemInstructions}]\n\n`;
-                    }
-
-                    // Add @ mention context only if mentions are used in the prompt
-                    const hasMentions = item.prompt.includes('@main-image') || item.prompt.includes('@reference');
-                    if (hasMentions) {
-                        let mentionContext = '[Image References: ';
-                        const contextParts = [];
-                        if (item.prompt.includes('@main-image')) {
-                            contextParts.push('@main-image refers to the first/main uploaded image');
+            let saved = 0;
+            let failures = 0;
+            try {
+                while (!state.queuePauseRequested) {
+                    const item = state.queue.find(i => i.status === 'pending');
+                    if (!item) break;
+                    state.currentQueueItem = item;
+                    item.status = 'processing';
+                    item.error = null;
+                    updateQueueUI();
+                    try {
+                        if (!item.result) {
+                            const result = await generateQueuedImage(item, queueCredentials.get(item.id) || '');
+                            if (!result) { item.status = 'pending'; break; }
+                            item.result = result.images[0]?.src;
+                            item.cost = result.cost;
+                            if (!item.result) throw new Error('OpenAI returned no image. Check the prompt before retrying.');
                         }
-                        if (item.prompt.includes('@reference')) {
-                            contextParts.push('@reference refers to the style reference image (second image)');
-                        }
-                        mentionContext += contextParts.join('; ') + ']\n\n';
-                        fullPrompt += mentionContext;
-                    }
-
-                    fullPrompt += item.prompt;
-                    fullPrompt += `\n\nAspect ratio: ${aspectMap[state.selectedAspectRatio] || 'square (1:1)'}`;
-                    fullPrompt += `\nResolution: ${resolutionMap[state.selectedResolution] || '1024x1024 pixels'}`;
-
-                    const parts = [
-                        { inlineData: { mimeType: item.imageMimeType, data: item.imageBase64 } },
-                        { text: fullPrompt }
-                    ];
-
-                    if (state.referenceImages.length > 0) {
-                        const refParts = state.referenceImages.map(ref => ({
-                            inlineData: { mimeType: ref.mimeType || 'image/jpeg', data: ref.base64 }
-                        }));
-                        parts.splice(1, 0, ...refParts);
-                    }
-
-                    const response = await fetch(`${endpoint}?key=${apiKey}`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            contents: [{ parts }],
-                            generationConfig: getGenerationConfig()
-                        })
-                    });
-
-                    if (!response.ok) {
-                        throw new Error(`API error: ${response.status}`);
-                    }
-
-                    const data = await response.json();
-                    const candidate = data.candidates?.[0];
-                    const imagePart = candidate?.content?.parts?.find(p => p.inlineData?.mimeType?.startsWith('image/'));
-
-                    if (imagePart) {
-                        item.result = `data:${imagePart.inlineData.mimeType};base64,${imagePart.inlineData.data}`;
+                        await addToReview(item.result, item.prompt, item.originalImage, item.batchLabel, item.fileLabel);
                         item.status = 'completed';
-
-                        // Show cost estimate
-                        const cost = estimateCost(data.usageMetadata);
-                        if (cost) {
-                            showStatus(`Image generated — est. cost: $${cost.total.toFixed(4)}`, 'success');
+                        saved++;
+                        // Finished inputs and credentials are no longer needed.
+                        item.images = [];
+                        queueCredentials.delete(item.id);
+                    } catch (error) {
+                        item.status = 'failed';
+                        item.error = error.message || 'Generation failed';
+                        failures++;
+                        queueCredentials.delete(item.id);
+                        // Pause on account-wide or ambiguous failures so subsequent
+                        // jobs are not charged repeatedly for the same problem.
+                        if (!error.status || [401, 403, 429].includes(error.status) || error.status >= 500 ||
+                            isOpenAIQuotaError(error) || error.type === 'image_generation_user_error') {
+                            state.queuePauseRequested = true;
                         }
-
-                        // Add to review
-                        addToReview(item.result, item.prompt, `data:${item.imageMimeType};base64,${item.imageBase64}`);
-                    } else {
-                        throw new Error('No image in response');
+                    } finally {
+                        item.retrying = false;
+                        updateQueueUI();
                     }
-
-                } catch (error) {
-                    console.error('Queue processing error:', error);
-                    item.status = 'failed';
-                    item.error = error.message;
                 }
-
-                item.completedAt = Date.now();
-                const processingTime = item.completedAt - item.startedAt;
-                updateAvgProcessingTime(processingTime);
+            } finally {
+                state.isProcessing = false;
+                state.currentQueueItem = null;
                 updateQueueUI();
-            }
-
-            state.isProcessing = false;
-            state.currentQueueItem = null;
-            stopQueueTimer();
-            updateQueueUI();
-
-            // Clear completed items after a delay
-            setTimeout(() => {
-                state.queue = state.queue.filter(i => i.status !== 'completed');
-                updateQueueUI();
-            }, 3000);
-
-            // Notify user and switch to review tab if we have items
-            const completedCount = state.queue.filter(i => i.status === 'completed').length;
-            const failedCount = state.queue.filter(i => i.status === 'failed').length;
-
-            if (completedCount > 0) {
-                addNotification(
-                    'batch_complete',
-                    'Batch Complete',
-                    `${completedCount} new image${completedCount !== 1 ? 's' : ''} ready for review${failedCount > 0 ? ` (${failedCount} failed)` : ''}`,
-                    'View in Review'
-                );
-                pulseReviewBadge();
-            } else if (failedCount > 0) {
-                addNotification(
-                    'error',
-                    'Batch Failed',
-                    `All ${failedCount} generation${failedCount !== 1 ? 's' : ''} failed. Please check your API key and try again.`,
-                    null
-                );
+                const pending = state.queue.filter(i => i.status === 'pending').length;
+                const message = `${saved} image${saved !== 1 ? 's' : ''} saved to Review${failures ? `, ${failures} failed` : ''}${pending ? `; ${pending} waiting — resume when ready` : ''}. Standard pricing; no batch discount.`;
+                showStatus(message, failures ? 'error' : 'success');
+                if (saved || failures) addNotification(saved ? 'batch_complete' : 'error', pending ? 'Queue Paused' : 'Queue Finished', message, saved ? 'View in Review' : null);
+                if (saved) pulseReviewBadge();
             }
         }
+
+        window.addEventListener('beforeunload', event => {
+            if (state.isProcessing || state.queue.some(item => item.status === 'pending')) {
+                event.preventDefault();
+                event.returnValue = '';
+            }
+        });
 
         // ========== BATCH API SYSTEM ==========
 
@@ -9529,17 +9495,20 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
         }
 
         async function openAIGenerate(prompt, images, options = {}) {
-            const apiKey = $('openaiApiKey').value.trim();
+            const apiKey = (options.apiKey ?? $('openaiApiKey').value).trim();
             if (!apiKey) throw new Error('Enter your OpenAI API key');
 
-            const modelId = apiEndpointInput.value;
+            const modelId = options.model || apiEndpointInput.value;
             const size = getOpenAISize(
                 options.aspectRatio || state.selectedAspectRatio,
                 options.resolution || state.selectedResolution
             );
             if (!size) throw new Error('This aspect ratio is not supported by OpenAI (max 3:1)');
 
-            const quality = getOpenAIQuality(modelId);
+            const quality = options.quality || getOpenAIQuality(modelId);
+            if (!getOpenAIModelCapabilities(modelId).qualities.includes(quality)) {
+                throw new Error('This quality setting is not supported by the selected model');
+            }
             const n = options.n || 1;
             const isEdit = images && images.length > 0;
             let response;
@@ -9584,7 +9553,15 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
             if (!response.ok) {
                 const err = await response.json().catch(() => null);
-                throw new Error(err?.error?.message || `OpenAI API Error: ${response.status}`);
+                const error = new Error(err?.error?.message || `OpenAI API Error: ${response.status}`);
+                error.status = response.status;
+                error.code = err?.error?.code;
+                error.type = err?.error?.type;
+                const retryAfter = response.headers.get('Retry-After');
+                error.retryAfterMs = retryAfter
+                    ? (Number.isFinite(Number(retryAfter)) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now())
+                    : 0;
+                throw error;
             }
 
             const data = await response.json();
@@ -9871,7 +9848,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
         async function submitOpenAIBatch(imagesToProcess, prompt) {
             if (!getOpenAIModelCapabilities().batch) {
-                showStatus('Batch support is not yet confirmed for this model. Use Single mode, or choose GPT Image 2 for Batch.', 'error');
+                showStatus('Batch API is not supported for this model. Use Queue at standard pricing, or choose GPT Image 2 for Batch.', 'error');
                 return;
             }
             const apiKey = $('openaiApiKey').value.trim();
@@ -10680,10 +10657,25 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
         }
 
         function setJsonMode(mode) {
+            if (mode === 'batch' && isOpenAIModel() && !getOpenAIModelCapabilities().batch) return;
+            if (mode === 'queue' && !getOpenAIModelCapabilities().queue) return;
             jsonImportMode = mode;
+            updateJsonModeUI();
+        }
+
+        function updateJsonModeUI() {
+            const capabilities = getOpenAIModelCapabilities();
+            const batchUnavailable = isOpenAIModel() && !capabilities.batch;
+            if (batchUnavailable && jsonImportMode === 'batch') jsonImportMode = 'queue';
+            if (!capabilities.queue && jsonImportMode === 'queue') jsonImportMode = 'single';
             $('jsonModeButtons')?.querySelectorAll('.option-btn').forEach(btn => {
-                btn.classList.toggle('active', btn.dataset.value === mode);
+                const mode = btn.dataset.value;
+                btn.classList.toggle('active', mode === jsonImportMode);
+                btn.disabled = (mode === 'batch' && batchUnavailable) || (mode === 'queue' && !capabilities.queue);
+                btn.style.display = mode === 'queue' && !capabilities.queue ? 'none' : '';
             });
+            $('jsonQueueWarning').style.display = jsonImportMode === 'queue' ? '' : 'none';
+            if (!$('jsonSubmitBtn').disabled) $('jsonSubmitBtn').querySelector('span').textContent = jsonImportMode === 'queue' ? 'Queue All Jobs · Standard Price' : 'Submit All Jobs';
         }
 
         function showJsonSchema() {
@@ -10981,20 +10973,30 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             }
 
             if (pendingJsonJobs.length === 0) return;
+            const runMode = jsonImportMode;
+            const queueOptions = { model: apiEndpointInput.value, quality: getOpenAIQuality(), apiKey, start: false };
+            if (runMode === 'batch' && provider === 'openai' && !getOpenAIModelCapabilities().batch) {
+                showStatus('Batch API is not supported for this model. Select Queue at standard pricing.', 'error');
+                return;
+            }
 
             const btn = $('jsonSubmitBtn');
+            if (btn.disabled) return;
             btn.disabled = true;
             btn.querySelector('span').textContent = 'Submitting...';
             $('jsonImportProgress').style.display = 'flex';
 
-            const isBatchMode = jsonImportMode === 'batch';
+            const isBatchMode = runMode === 'batch';
+            const isQueueMode = runMode === 'queue';
             let completed = 0;
+            let failed = 0;
+            let queued = 0;
             let lastProductName = null;
-            const activeJobs = pendingJsonJobs.filter(j => !j._removed);
+            const activeJobs = pendingJsonJobs.filter(j => !j._removed && (!isQueueMode || j._status !== 'done'));
 
             for (let i = 0; i < pendingJsonJobs.length; i++) {
                 const job = pendingJsonJobs[i];
-                if (job._removed) continue;
+                if (job._removed || (isQueueMode && job._status === 'done')) continue;
                 job._status = 'active';
                 renderJsonPreview();
 
@@ -11026,7 +11028,12 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
                     const imagesToProcess = getImagesToProcess();
 
-                    if (isBatchMode) {
+                    if (isQueueMode) {
+                        queued += enqueueOpenAIImages(job.prompt, imagesToProcess, job.generations || 1, {
+                            ...queueOptions, batchLabel: job.batchLabel || null, fileLabel: job.fileLabel || null,
+                            aspectRatio: job.aspectRatio || '1:1', resolution: job.resolution || '1K'
+                        }).length;
+                    } else if (isBatchMode) {
                         // Set batch mode in UI
                         state.mode = 'batch';
                         $('modeButtons')?.querySelectorAll('.option-btn').forEach(b => b.classList.toggle('active', b.dataset.value === 'batch'));
@@ -11051,6 +11058,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 } catch (err) {
                     console.error(`JSON import job ${i + 1} failed:`, err);
                     job._status = 'failed';
+                    failed++;
                 }
 
                 completed++;
@@ -11061,8 +11069,15 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             }
 
             btn.disabled = false;
-            btn.querySelector('span').textContent = 'Submit All Jobs';
-            showStatus(`${completed}/${activeJobs.length} jobs submitted!`, 'success');
+            updateJsonModeUI();
+            if (isQueueMode) {
+                setOptionButton('modeButtons', 'queue', 'mode');
+                toggleBatchMode();
+                showStatus(`${queued} images queued at standard pricing — no batch discount.${failed ? ` ${failed} jobs could not be queued.` : ''}`, failed ? 'error' : 'success');
+                if (!state.queuePauseRequested) void processQueue();
+            } else {
+                showStatus(`${completed - failed}/${activeJobs.length} jobs submitted${failed ? `; ${failed} failed` : ''}!`, failed ? 'error' : 'success');
+            }
             renderMainUploadArea();
             updateReviewUI();
         }
@@ -11138,8 +11153,12 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 selected: false
             };
             // Store image data in IndexedDB (survives localStorage limits)
-            await ReviewImageDB.save(item.id, imageSrc);
-            if (originalImage) await ReviewImageDB.save(item.id + '_original', originalImage);
+            if (!await ReviewImageDB.save(item.id, imageSrc)) {
+                throw new Error('Could not save the generated image to Review. Free some browser storage, then retry saving.');
+            }
+            if (originalImage && !await ReviewImageDB.save(item.id + '_original', originalImage)) {
+                throw new Error('Could not save the comparison image to Review. Free some browser storage, then retry saving.');
+            }
             state.reviewItems.unshift(item);
             saveReviewItems();
             updateReviewUI();
@@ -12743,6 +12762,17 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
             const isTextToImage = imagesToProcess.length === 0;
             savePrompt();
+
+            if (state.mode === 'queue') {
+                try {
+                    const count = Number($('queueGenerationCount').value);
+                    enqueueOpenAIImages(prompt, imagesToProcess, count);
+                    showStatus(`${count} images added to Queue. Standard pricing; no batch discount.`, 'success');
+                } catch (error) {
+                    showStatus(error.message, 'error');
+                }
+                return;
+            }
 
             // BATCH MODE
             if (state.mode === 'batch') {
