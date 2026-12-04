@@ -7140,7 +7140,9 @@
                     prompt: imageData.prompt || '',
                     date: imageData.date || new Date().toISOString(),
                     favorite: imageData.favorite || false,
-                    collectionId: imageData.collectionId || null
+                    collectionId: imageData.collectionId || null,
+                    batchLabel: imageData.batchLabel || null,
+                    fileLabel: imageData.fileLabel || null
                 });
 
                 return imageId;
@@ -7167,7 +7169,9 @@
                         src: data.url,
                         prompt: data.prompt,
                         date: data.date,
-                        favorite: data.favorite
+                        favorite: data.favorite,
+                        batchLabel: data.batchLabel || null,
+                        fileLabel: data.fileLabel || null
                     };
                     // Include collectionId if it exists
                     if (data.collectionId) {
@@ -11607,7 +11611,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
         function openReviewLightbox(id) {
             const item = state.reviewItems.find(i => i.id === id);
             if (item) {
-                openLightbox([{ src: item.src }], 0, 'review');
+                openLightbox([{ src: item.src, downloadName: buildReviewFilename(item, 'png') }], 0, 'review');
             }
         }
 
@@ -13011,9 +13015,13 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
         async function downloadLightboxImage() {
             const img = lightboxImages[lightboxIndex];
             const src = img.src || img;
+            // Results come straight from the editor, so their label is still in the File Label input
+            const fileLabel = img.fileLabel || (lightboxSource === 'results' ? $('fileLabelInput')?.value?.trim() : null);
             let filename;
-            if (img.fileLabel) {
-                const safe = img.fileLabel.replace(/[<>:"/\\|?*]+/g, '').replace(/\s+/g, '-').trim();
+            if (img.downloadName) {
+                filename = img.downloadName;
+            } else if (fileLabel) {
+                const safe = fileLabel.replace(/[<>:"/\\|?*]+/g, '').replace(/\s+/g, '-').trim();
                 filename = `${safe}.png`;
             } else if (img.batchLabel) {
                 filename = buildBatchFilename(img.batchLabel, 'png', img.galleryId);
