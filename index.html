@@ -7142,7 +7142,8 @@
                     favorite: imageData.favorite || false,
                     collectionId: imageData.collectionId || null,
                     batchLabel: imageData.batchLabel || null,
-                    fileLabel: imageData.fileLabel || null
+                    fileLabel: imageData.fileLabel || null,
+                    sourceReviewId: imageData.sourceReviewId || null
                 });
 
                 return imageId;
@@ -7171,7 +7172,8 @@
                         date: data.date,
                         favorite: data.favorite,
                         batchLabel: data.batchLabel || null,
-                        fileLabel: data.fileLabel || null
+                        fileLabel: data.fileLabel || null,
+                        sourceReviewId: data.sourceReviewId || null
                     };
                     // Include collectionId if it exists
                     if (data.collectionId) {
@@ -11432,10 +11434,38 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             updateReviewUI();
         }
 
+        // Review items mid-save, so repeat clicks during the cloud upload don't add a second copy
+        const approvingReviewIds = new Set();
+
+        function removeApprovedReviewItem(id) {
+            ReviewImageDB.delete(id);
+            ReviewImageDB.delete(id + '_original');
+            state.reviewItems = state.reviewItems.filter(i => i.id !== id);
+            saveReviewItems();
+            updateReviewUI();
+        }
+
         async function approveReviewItem(id) {
             const item = state.reviewItems.find(i => i.id === id);
-            if (!item) return;
+            if (!item || approvingReviewIds.has(id)) return;
 
+            // Already approved (e.g. the review item came back from a cloud sync): just clear it
+            if (state.gallery.some(g => g.sourceReviewId === id)) {
+                removeApprovedReviewItem(id);
+                showStatus('Already in gallery', 'info');
+                return;
+            }
+
+            approvingReviewIds.add(id);
+            try {
+                await addReviewItemToGallery(item);
+            } finally {
+                approvingReviewIds.delete(id);
+            }
+        }
+
+        async function addReviewItemToGallery(item) {
+            const id = item.id;
             const galleryItem = {
                 id: Date.now().toString(),
                 src: item.src,
@@ -11443,7 +11473,8 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 date: new Date().toISOString(),
                 favorite: false,
                 batchLabel: item.batchLabel || null,
-                fileLabel: item.fileLabel || null
+                fileLabel: item.fileLabel || null,
+                sourceReviewId: id
             };
 
             if (currentUser) {
@@ -11461,11 +11492,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             }
 
             // Clean up IndexedDB after moving to gallery
-            ReviewImageDB.delete(id);
-            ReviewImageDB.delete(id + '_original');
-            state.reviewItems = state.reviewItems.filter(i => i.id !== id);
-            saveReviewItems();
-            updateReviewUI();
+            removeApprovedReviewItem(id);
             renderGallery();
             showStatus('Added to gallery!', 'success');
         }
@@ -11818,6 +11845,11 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
         async function saveToGallery(index) {
             const img = state.generatedImages[index];
             if (!img) return;
+            if (img._gallerySave) {
+                showStatus('Already saved to gallery', 'info');
+                return;
+            }
+            img._gallerySave = true;
 
             const fileLabel = $('fileLabelInput')?.value?.trim() || null;
             const item = {
@@ -11840,6 +11872,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                     showSyncIndicator('Saved to cloud!', false);
                     showStatus('Saved to gallery!', 'success');
                 } else {
+                    img._gallerySave = false;
                     showStatus('Error saving to cloud', 'error');
                 }
             } else {
