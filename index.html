@@ -5496,17 +5496,19 @@
                         <label>Image Generation Model</label>
                         <select id="apiEndpoint">
                             <optgroup label="Google Gemini">
-                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image-preview:generateContent">Gemini 3 Pro Image Preview</option>
-                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image-preview:generateContent" data-thinking="high">Gemini 3.1 Flash (Thinking - High)</option>
-                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image-preview:generateContent" data-thinking="high" data-output="image-text">Gemini 3.1 Flash (Thinking - High, Images + Text)</option>
-                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image-preview:generateContent" data-thinking="high" data-output="image-text" data-grounding="web">Gemini 3.1 Flash (Thinking - High, Images + Text, Google Search)</option>
-                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image-preview:generateContent" data-thinking="high" data-output="image-text" data-grounding="web-image">Gemini 3.1 Flash (Thinking - High, Images + Text, Google + Image Search)</option>
-                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image-preview:generateContent" data-thinking="none">Gemini 3.1 Flash (Default Thinking)</option>
+                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image:generateContent">Gemini 3 Pro Image</option>
+                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent" data-thinking="high">Gemini 3.1 Flash (Thinking - High)</option>
+                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent" data-thinking="high" data-output="image-text">Gemini 3.1 Flash (Thinking - High, Images + Text)</option>
+                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent" data-thinking="high" data-output="image-text" data-grounding="web">Gemini 3.1 Flash (Thinking - High, Images + Text, Google Search)</option>
+                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent" data-thinking="high" data-output="image-text" data-grounding="web-image">Gemini 3.1 Flash (Thinking - High, Images + Text, Google + Image Search)</option>
+                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent" data-thinking="none">Gemini 3.1 Flash (Default Thinking)</option>
                             </optgroup>
                             <optgroup label="OpenAI">
-                                <option value="gpt-image-2" data-provider="openai">GPT Image 2</option>
+                                <option value="gpt-image-2" data-provider="openai">GPT Image 2 (retires Feb 10, 2027)</option>
                                 <option value="gpt-image-2.5-flare" data-provider="openai">GPT Image 2.5 Flare — Faster</option>
                                 <option value="gpt-image-2.5-sunburst" data-provider="openai">GPT Image 2.5 Sunburst — Precise Edits</option>
+                                <option value="gpt-image-2.6-flare" data-provider="openai">GPT Image 2.6 Flare — Faster</option>
+                                <option value="gpt-image-2.6-sunburst" data-provider="openai">GPT Image 2.6 Sunburst — Precise Edits</option>
                             </optgroup>
                         </select>
                         <div id="imageModelHint" aria-live="polite" style="display: none; font-size: 0.75rem; color: var(--text-secondary); margin-top: 6px;"></div>
@@ -5798,7 +5800,7 @@
                     <span class="json-import-toggle" id="jsonImportToggle">+</span>
                 </div>
                 <div class="json-import-body" id="jsonImportBody" style="display: none;">
-                    <p class="json-import-hint">Upload a JSON file to auto-configure and submit jobs. Uses the model selected above. Each job specifies its own prompt, aspect ratio, and labels. Assign product profiles per-job after importing.</p>
+                    <p class="json-import-hint">Upload a JSON file to auto-configure and submit jobs. Uses the model selected above. Each job specifies its own prompt, aspect ratio, labels, and optional product profile. Jobs without a matching profile default to No product.</p>
                     <div class="json-import-actions">
                         <input type="file" id="jsonFileInput" class="hidden-input" accept=".json">
                         <button class="action-btn save" onclick="$('jsonFileInput').click()">Upload JSON</button>
@@ -6655,7 +6657,7 @@
         }
 
         function getOpenAIModelCapabilities(modelId = apiEndpointInput.value) {
-            const is25 = ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'].includes(modelId);
+            const is25 = ['gpt-image-2.5-flare', 'gpt-image-2.5-sunburst', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst'].includes(modelId);
             return {
                 qualities: is25 ? ['low', 'medium', 'high', 'xhigh', 'max', 'auto'] : ['low', 'medium', 'high', 'auto'],
                 // 2.5 launch docs confirm Image API support, but do not confirm Batch.
@@ -9431,7 +9433,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
         function getGenerationConfig(forBatch = false) {
             const endpoint = apiEndpointInput.value;
-            if (endpoint.includes('flash-image-preview')) {
+            if (endpoint.includes('flash-image')) {
                 // Batch API requires 'TEXT' in responseModalities and does not support thinkingConfig
                 if (forBatch) {
                     return { responseModalities: ['IMAGE', 'TEXT'] };
@@ -9605,7 +9607,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
         function estimateCost(usageMetadata) {
             if (!usageMetadata) return null;
             const endpoint = apiEndpointInput.value;
-            const isFlash = endpoint.includes('flash-image-preview');
+            const isFlash = endpoint.includes('flash-image');
             const res = state.selectedResolution || '1K';
 
             // Per-image output cost by resolution
@@ -10599,6 +10601,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             jobs: [
                 {
                     prompt: "Your image generation or editing prompt goes here",
+                    productProfile: "Olivia Blaire",
                     aspectRatio: "4:5",
                     resolution: "1K",
                     generations: 1,
@@ -10621,6 +10624,11 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
     {
       "prompt": "(required) The image editing/generation prompt",
 
+      "productProfile": "(optional) Product profile name to load
+          images from, e.g. "Olivia Blaire". Case-insensitive.
+          Omit, leave blank, or use an unknown name for
+          No product. Can differ per job.",
+
       "aspectRatio": "(optional) Options:
           "1:1", "16:9", "9:16", "4:3", "3:4",
           "4:5", "3:2", "2:3", "8:1", "1:8",
@@ -10640,8 +10648,8 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
     }
   ]
 
-  Model, mode (single/batch), and product profiles
-  are selected in the app UI after importing.
+  Model and mode (single/batch) are selected in the app
+  UI. Product profiles can be changed per job after importing.
 }`;
 
         function toggleJsonImport() {
@@ -10725,14 +10733,25 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                     }
                 }
 
+                // Match productProfile to a profile with images; anything else defaults to No product
+                const productsWithImages = state.products.filter(p => getProductImages(p).length > 0);
+                const unmatched = new Set();
                 pendingJsonJobs = data.jobs.map(job => {
                     const j = { ...job };
-                    delete j.productProfile;
+                    const requested = typeof j.productProfile === 'string' ? j.productProfile.trim() : '';
+                    const match = requested && productsWithImages.find(p => p.name.trim().toLowerCase() === requested.toLowerCase());
+                    if (requested && !match) unmatched.add(requested);
+                    j.productProfile = match ? match.name : '';
                     return j;
                 });
                 renderJsonPreview();
                 $('jsonImportPreview').style.display = 'block';
-                showStatus(`${data.jobs.length} batch job${data.jobs.length > 1 ? 's' : ''} loaded from JSON`, 'success');
+                const loadedMsg = `${data.jobs.length} batch job${data.jobs.length > 1 ? 's' : ''} loaded from JSON`;
+                if (unmatched.size) {
+                    showStatus(`${loadedMsg}. No profile with images named ${[...unmatched].map(n => `"${escapeHtml(n)}"`).join(', ')}, so those jobs are set to No product`, 'error');
+                } else {
+                    showStatus(loadedMsg, 'success');
+                }
             } catch (err) {
                 showStatus('Invalid JSON file: ' + err.message, 'error');
             }
@@ -14042,15 +14061,15 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
         // Model configuration mapping
         const promptGenModels = {
             'pro': {
-                endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:generateContent',
+                endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-preview:generateContent',
                 thinking: null
             },
             'pro-thinking-low': {
-                endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:generateContent',
+                endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-preview:generateContent',
                 thinking: 'low'
             },
             'pro-thinking-high': {
-                endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-preview:generateContent',
+                endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-preview:generateContent',
                 thinking: 'high'
             },
             'flash': {
