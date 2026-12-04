@@ -6188,7 +6188,7 @@
                         </button>
                     </div>
                 </div>
-                <div class="export-option-group" id="qualityGroup">
+                <div class="export-option-group" id="exportQualityGroup">
                     <label>Quality</label>
                     <input type="range" class="quality-slider" id="qualitySlider" min="10" max="100" value="90">
                     <div class="quality-value"><span id="qualityValue">90</span>%</div>
@@ -6425,6 +6425,9 @@
 
         // Auth state
         let currentUser = null;
+        // Set once the cloud copy loads; until then a sync would overwrite cloud data with stale local state
+        let cloudProductsLoaded = false;
+        let cloudSettingsLoaded = false;
 
         // ========== STORAGE ==========
         // ========== INDEXEDDB FOR LARGE DATA (review images) ==========
@@ -6613,6 +6616,14 @@
         const batchGrid = $('batchGrid');
 
         function restoreModelSelection(el, savedValue, savedIndex) {
+            // Saved before the Gemini image models left preview
+            if (typeof savedValue === 'string') {
+                savedValue = savedValue
+                    .replace('/gemini-3-pro-image-preview:', '/gemini-3-pro-image:')
+                    .replace('/gemini-3.1-flash-image-preview:', '/gemini-3.1-flash-image:');
+            }
+            // Without an index, keep the current option if it already matches (variants share values)
+            if (!Number.isInteger(savedIndex) && savedValue && el.value === savedValue) return;
             // Retain Gemini variants with shared values, but never let a stale
             // index select a different model after options are added or reordered.
             const indexedOption = Number.isInteger(savedIndex) && savedIndex >= 0
@@ -7230,6 +7241,7 @@
             if (!currentUser) return null;
             try {
                 const doc = await db.collection('users').doc(currentUser.uid).get();
+                cloudSettingsLoaded = true;
                 if (doc.exists) {
                     return doc.data();
                 }
@@ -7303,7 +7315,8 @@
         async function uploadProductImage(productId, base64Image, imageIndex = 0) {
             // Upload reference image to Firebase Storage and return download URL
             try {
-                const imageRef = storage.ref(`users/${currentUser.uid}/products/${productId}_${imageIndex}`);
+                // Unique name per upload: position-based names let a new image overwrite one still in use
+                const imageRef = storage.ref(`users/${currentUser.uid}/products/${productId}_${Date.now()}_${imageIndex}`);
 
                 // Convert base64 to blob
                 const response = await fetch(base64Image);
@@ -7320,7 +7333,7 @@
         }
 
         async function saveProductsToCloud() {
-            if (!currentUser) return;
+            if (!currentUser || !cloudProductsLoaded) return;
             try {
                 const productsRef = db.collection('users').doc(currentUser.uid).collection('products');
 
@@ -7401,13 +7414,14 @@
                 return products.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
             } catch (error) {
                 console.error('Error loading products from cloud:', error);
-                return [];
+                return null;
             }
         }
 
         // ========== CLOUD SYNC FOR ALL DATA ==========
         async function saveAllDataToCloud() {
-            if (!currentUser) return;
+            // Skip until the cloud copy has loaded, or stale local state would overwrite it
+            if (!currentUser || !cloudSettingsLoaded) return;
             try {
                 // Save settings (API key, system instructions, active product, etc.)
                 // Strip image data from review items before cloud save (images are in IndexedDB)
@@ -7426,6 +7440,7 @@
                     collections: state.collections,
                     batchJobs: state.batchJobs,
                     imageModel: apiEndpointInput.value,
+                    imageModelIndex: apiEndpointInput.selectedIndex,
                     editorModel: $('editorModelSelect').value,
                     promptgenModel: $('promptgenModelSelect').value,
                     breakdownModel: $('breakdownModelSelect').value
@@ -7468,10 +7483,12 @@
                     if (settings.reviewItems) {
                         // Merge cloud review items with local ones to prevent data loss
                         // (local items may not have synced to cloud yet due to debounced sync)
-                        const cloudReviewIds = new Set(settings.reviewItems.map(r => r.id));
-                        const localOnly = state.reviewItems.filter(r => !cloudReviewIds.has(r.id));
-                        state.reviewItems = [...localOnly, ...settings.reviewItems];
+                        // Keep the local copy when both have an item: it holds the hydrated image, the cloud copy only an idb: reference
+                        const localReviewIds = new Set(state.reviewItems.map(r => r.id));
+                        state.reviewItems = [...state.reviewItems, ...settings.reviewItems.filter(r => !localReviewIds.has(r.id))];
                         updateReviewUI();
+                        // Items made on another device have no local image, so keep them rather than delete them from the cloud
+                        hydrateReviewItems({ removeMissing: false });
                     }
                     if (settings.collections) {
                         state.collections = settings.collections;
@@ -7523,7 +7540,9 @@
 
                 // Load products - always use cloud as source of truth when signed in
                 const products = await loadProductsFromCloud();
+                if (products === null) throw new Error('Could not load products from the cloud');
                 state.products = products;
+                cloudProductsLoaded = true;
                 // Don't save to localStorage - cloud is source of truth when signed in
                 renderProducts();
                 updateProductSelect();
@@ -7629,6 +7648,8 @@
                 }
             } else {
                 // Load from local storage when signed out
+                cloudProductsLoaded = false;
+                cloudSettingsLoaded = false;
                 state.gallery = Storage.get('gallery', []);
                 state.products = Storage.get('products', []);
                 state.prompts = Storage.get('prompts', []);
@@ -7640,6 +7661,7 @@
                 renderProducts();
                 renderPrompts();
                 updateReviewUI();
+                hydrateReviewItems();
             }
         });
 
@@ -7686,14 +7708,18 @@
 
             showSyncIndicator('Uploading local data...');
 
-            // Migrate gallery (preserving collectionId)
+            // Migrate gallery (preserving collectionId); keep any that fail to upload so they aren't lost
+            const failedGallery = [];
             if (trulyLocalGallery.length > 0) {
                 for (let i = 0; i < trulyLocalGallery.length; i++) {
                     showSyncIndicator(`Uploading image ${i + 1} of ${trulyLocalGallery.length}...`);
-                    await saveImageToCloud(trulyLocalGallery[i]);
+                    if (!await saveImageToCloud(trulyLocalGallery[i])) failedGallery.push(trulyLocalGallery[i]);
                 }
             }
-            Storage.set('gallery', []);
+            Storage.set('gallery', failedGallery);
+            if (failedGallery.length) {
+                showStatus(`${failedGallery.length} local image${failedGallery.length > 1 ? 's' : ''} could not upload and ${failedGallery.length > 1 ? 'were' : 'was'} kept on this device. Sign out and back in to retry.`, 'error');
+            }
 
             // Migrate products
             if (trulyLocalProducts.length > 0) {
@@ -7729,7 +7755,7 @@
                 document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
                 tab.classList.add('active');
                 $('tab-' + tab.dataset.tab).classList.add('active');
-                if (tab.dataset.tab === 'gallery') renderGallery();
+                if (tab.dataset.tab === 'gallery') renderGallery(document.querySelector('.filter-btn.active')?.dataset.filter || 'all');
                 if (tab.dataset.tab === 'review') updateReviewUI();
                 if (tab.dataset.tab === 'prompts') renderPrompts();
                 if (tab.dataset.tab === 'products') renderProducts();
@@ -8698,6 +8724,7 @@
                     body: JSON.stringify(requestBody)
                 });
                 const data = await response.json();
+                if (!response.ok || data.error) throw new Error(data.error?.message || `API error ${response.status}`);
 
                 // Handle response (thinking models may have multiple parts)
                 let enhanced = '';
@@ -8708,9 +8735,11 @@
                         }
                     }
                 }
-                if (enhanced) promptInput.value = enhanced.replace(/^["']|["']$/g, '');
+                if (!enhanced) throw new Error('No response generated');
+                promptInput.value = enhanced.replace(/^["']|["']$/g, '');
             } catch (e) {
                 console.error('Enhance error:', e);
+                showStatus('Enhance failed: ' + e.message, 'error');
             } finally {
                 enhanceBtn.disabled = false;
                 enhanceBtn.textContent = '✨ Enhance';
@@ -8850,9 +8879,9 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
             // Add thinking_config if using a thinking model
             if (modelConfig.thinking) {
-                requestBody.generationConfig.thinking_config = {
-                    thinking_budget: modelConfig.thinking
-                };
+                // Gemini 3 takes a named thinking level; thinking tokens count toward the output limit
+                requestBody.generationConfig.thinkingConfig = { thinkingLevel: modelConfig.thinking };
+                requestBody.generationConfig.maxOutputTokens = 16384;
             }
 
             try {
@@ -9103,7 +9132,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 document.querySelectorAll('.export-format-btn').forEach(b => b.classList.remove('active'));
                 btn.classList.add('active');
                 state.exportFormat = btn.dataset.format;
-                $('qualityGroup').style.display = state.exportFormat === 'png' ? 'none' : 'block';
+                $('exportQualityGroup').style.display = state.exportFormat === 'png' ? 'none' : 'block';
             });
         });
 
@@ -9801,6 +9830,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 pulseReviewBadge();
                 // Clear batch label input after successful submission
                 if ($('batchLabelInput')) $('batchLabelInput').value = '';
+                return true;
 
             } catch (error) {
                 console.error('Batch submission error:', error);
@@ -9988,6 +10018,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 );
                 pulseReviewBadge();
                 if ($('batchLabelInput')) $('batchLabelInput').value = '';
+                return true;
             } catch (error) {
                 console.error('OpenAI batch submission error:', error);
                 showStatus(`OpenAI batch submission failed: ${error.message}`, 'error');
@@ -10051,18 +10082,32 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             job.outputFileId = batchData.output_file_id || job.outputFileId || null;
             job.errorFileId = batchData.error_file_id || job.errorFileId || null;
 
+            // Expired and cancelled batches keep (and bill for) requests that finished before they stopped
             const hasResultsToImport = (
                 isBatchDone(newStatus) ||
-                (newStatus === 'expired' && job.outputFileId)
+                ((newStatus === 'expired' || isBatchCancelled(newStatus)) && job.outputFileId)
             ) && !job.resultsProcessed;
 
+            if (hasResultsToImport && importedBatchIds.has(job.id)) {
+                job.resultsProcessed = true;
+                saveBatchJobs();
+                return;
+            }
+
             if (hasResultsToImport) {
+                importedBatchIds.add(job.id);
                 job.completedAt = (batchData.completed_at || batchData.expired_at)
                     ? (batchData.completed_at || batchData.expired_at) * 1000
                     : Date.now();
                 saveBatchJobs();
                 updateReviewUI();
-                await extractOpenAIBatchResults(job, batchData, apiKey);
+                try {
+                    await extractOpenAIBatchResults(job, batchData, apiKey);
+                } catch (error) {
+                    // Download failed before anything was imported; let the next poll retry
+                    importedBatchIds.delete(job.id);
+                    throw error;
+                }
                 updateReviewUI();
                 return;
             }
@@ -10091,7 +10136,22 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             }
         }
 
+        // Job ids whose results import has started; survives the job object being swapped by a cloud load
+        const importedBatchIds = new Set();
+        let batchPollRunning = false;
+
         async function pollBatchJobs() {
+            // A slow import can outlast the 30s interval; overlapping polls would import the same results twice
+            if (batchPollRunning) return;
+            batchPollRunning = true;
+            try {
+                await pollBatchJobsOnce();
+            } finally {
+                batchPollRunning = false;
+            }
+        }
+
+        async function pollBatchJobsOnce() {
             const activeJobs = state.batchJobs.filter(batchNeedsPolling);
 
             if (activeJobs.length === 0) {
@@ -10117,15 +10177,15 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 const apiKey = apiKeyInput.value.trim();
                 if (!apiKey) continue;
 
-                // Auto-timeout jobs older than 25 hours
-                if (Date.now() - job.createdAt > 25 * 60 * 60 * 1000) {
+                // Jobs older than 25 hours time out, but only after the server confirms they never finished
+                const timedOut = Date.now() - job.createdAt > 25 * 60 * 60 * 1000;
+                const markTimedOut = () => {
                     job.status = 'JOB_STATE_FAILED';
                     job.error = 'Timed out after 24 hours';
                     job.completedAt = Date.now();
                     saveBatchJobs();
                     updateReviewUI();
-                    continue;
-                }
+                };
 
                 // Warn about potentially stuck jobs (10+ minutes with no progress)
                 if (elapsedMin >= 10 && !job._stuckWarned) {
@@ -10146,6 +10206,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
                     if (!response.ok) {
                         console.error(`Poll error for ${job.batchName}: ${response.status}`);
+                        if (timedOut) markTimedOut();
                         continue;
                     }
 
@@ -10161,18 +10222,27 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                         saveBatchJobs();
                     }
 
-                    // Check if job is done (via done flag OR status change) and results not yet processed
-                    const isDone = opData.done === true || isBatchDone(newStatus);
+                    // Check if job is done (via done flag OR status change) and results not yet processed.
+                    // A finished operation is also done:true when it failed or was cancelled, so check the state too.
+                    const isDone = isBatchDone(newStatus) ||
+                        (opData.done === true && !isBatchFailed(newStatus) && !isBatchCancelled(newStatus));
                     const statusChanged = newStatus !== job.status;
 
-                    if (isDone && !job.resultsProcessed) {
+                    if (isDone && !job.resultsProcessed && importedBatchIds.has(job.id)) {
+                        job.resultsProcessed = true;
+                        saveBatchJobs();
+                    } else if (isDone && !job.resultsProcessed) {
                         // Job completed — extract results regardless of status change
+                        importedBatchIds.add(job.id);
                         job.status = isBatchDone(newStatus) ? newStatus : 'JOB_STATE_SUCCEEDED';
                         job.completedAt = Date.now();
                         console.log(`Batch job ${job.id} completed, extracting results...`);
                         await extractGeminiBatchResults(job, opData);
+                        if (!job.resultsProcessed) importedBatchIds.delete(job.id);
                         saveBatchJobs();
                         updateReviewUI();
+                    } else if (timedOut && !isDone) {
+                        markTimedOut();
                     } else if (statusChanged) {
                         job.status = newStatus;
 
@@ -10267,6 +10337,10 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                                     failCount++;
                                 }
                             }
+                        } else if (fileResp.status >= 500 || fileResp.status === 429) {
+                            // Temporary server error: leave unprocessed so the next poll retries
+                            console.error('Failed to download batch results file, will retry:', fileResp.status);
+                            return;
                         } else {
                             console.error('Failed to download batch results file:', fileResp.status);
                             failCount = job.requestCount;
@@ -10278,6 +10352,8 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 }
             } catch (e) {
                 console.error('Error extracting batch results:', e);
+                // A network error before anything was imported is worth retrying on the next poll
+                if (successCount === 0) return;
                 failCount = job.requestCount;
             }
 
@@ -10300,6 +10376,10 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                     `${successCount} image${successCount !== 1 ? 's' : ''} ready for review${failCount > 0 ? ` (${failCount} failed)` : ''}${costStr}`,
                     'View in Review'
                 );
+            } else {
+                job.error = job.error || 'Batch finished but returned no images';
+                saveBatchJobs();
+                addNotification('error', 'Batch Returned No Images', `"${job.displayName}" finished but returned no images.`, null);
             }
         }
 
@@ -10863,18 +10943,18 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
         async function loadProductImagesForJob(productName) {
             const product = state.products.find(p => p.name.toLowerCase() === productName.toLowerCase());
-            if (!product) {
-                console.warn(`Product profile "${productName}" not found`);
-                return;
-            }
+            // Fail the job rather than silently send the previous job's product images
+            if (!product) throw new Error(`Product profile "${productName}" not found`);
             const images = getProductImages(product);
-            if (images.length === 0) return;
+            if (images.length === 0) throw new Error(`Product profile "${productName}" has no images`);
 
             state.activeProductId = product.id;
             const mainImage = images[0];
             state.currentImage = mainImage;
             state.originalImage = mainImage;
             state.additionalMainImages = [];
+            state.currentImageBase64 = null;
+            state.currentImageMimeType = null;
 
             if (mainImage.startsWith('data:')) {
                 const mimeMatch = mainImage.match(/^data:([^;]+);/);
@@ -10882,10 +10962,9 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 state.currentImageBase64 = mainImage.split(',')[1];
             } else {
                 const imageData = await getImageDataFromSource(mainImage);
-                if (imageData) {
-                    state.currentImageBase64 = imageData.base64Data;
-                    state.currentImageMimeType = imageData.mimeType;
-                }
+                if (!imageData) throw new Error(`Could not load the main image for "${productName}"`);
+                state.currentImageBase64 = imageData.base64Data;
+                state.currentImageMimeType = imageData.mimeType;
             }
 
             for (let idx = 1; idx < images.length; idx++) {
@@ -11017,11 +11096,12 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             let failed = 0;
             let queued = 0;
             let lastProductName = null;
-            const activeJobs = pendingJsonJobs.filter(j => !j._removed && (!isQueueMode || j._status !== 'done'));
+            // Jobs already submitted are skipped in every mode, so retrying failures doesn't pay for them twice
+            const activeJobs = pendingJsonJobs.filter(j => !j._removed && j._status !== 'done');
 
             for (let i = 0; i < pendingJsonJobs.length; i++) {
                 const job = pendingJsonJobs[i];
-                if (job._removed || (isQueueMode && job._status === 'done')) continue;
+                if (job._removed || job._status === 'done') continue;
                 job._status = 'active';
                 renderJsonPreview();
 
@@ -11063,16 +11143,17 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                         state.mode = 'batch';
                         $('modeButtons')?.querySelectorAll('.option-btn').forEach(b => b.classList.toggle('active', b.dataset.value === 'batch'));
                         toggleBatchMode();
-                        if (isOpenAIModel()) {
-                            await submitOpenAIBatch(imagesToProcess, job.prompt);
-                        } else {
-                            await submitBatchJob(imagesToProcess, job.prompt);
-                        }
+                        // Both submitters report their own errors and return true only on success
+                        const submitted = isOpenAIModel()
+                            ? await submitOpenAIBatch(imagesToProcess, job.prompt)
+                            : await submitBatchJob(imagesToProcess, job.prompt);
+                        if (!submitted) throw new Error('Batch submission failed');
                     } else {
                         // Single mode — generate and send results to review
                         state.mode = 'single';
                         showStatus(`Processing job ${i + 1}/${pendingJsonJobs.length}: "${job.batchLabel || job.prompt.substring(0, 40)}..."`, 'loading');
                         const results = await executeSingleJob(job.prompt, imagesToProcess);
+                        if (results.length === 0) throw new Error('No images returned');
                         const label = job.batchLabel || null;
                         for (const imgSrc of results) {
                             await addToReview(imgSrc, job.prompt, null, label, job.fileLabel || null);
@@ -11109,8 +11190,9 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
         // ========== REVIEW SYSTEM ==========
         // Hydrate review items: restore image data from IndexedDB for items with idb: references
-        async function hydrateReviewItems() {
+        async function hydrateReviewItems({ removeMissing = true } = {}) {
             let changed = false;
+            const unrestored = new Set();
             for (const item of state.reviewItems) {
                 // Restore idb: references from IndexedDB
                 if (item.src?.startsWith('idb:')) {
@@ -11118,6 +11200,8 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                     if (imgData) {
                         item.src = imgData;
                         changed = true;
+                    } else {
+                        unrestored.add(item.id);
                     }
                 }
                 if (item.originalImage?.startsWith('idb:')) {
@@ -11141,9 +11225,9 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                     }
                 }
             }
-            // Remove items with idb: references that couldn't be restored
+            // Remove items whose idb: image couldn't be restored (only ones this pass checked; the list may have been merged meanwhile)
             const before = state.reviewItems.length;
-            state.reviewItems = state.reviewItems.filter(item => !item.src?.startsWith('idb:'));
+            if (removeMissing) state.reviewItems = state.reviewItems.filter(item => !unrestored.has(item.id));
             if (state.reviewItems.length < before) {
                 console.warn(`Removed ${before - state.reviewItems.length} review items with missing image data`);
                 changed = true;
@@ -11459,6 +11543,11 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             approvingReviewIds.add(id);
             try {
                 await addReviewItemToGallery(item);
+                return true;
+            } catch (err) {
+                console.error('Add to gallery failed:', err);
+                showStatus(err.message, 'error');
+                return false;
             } finally {
                 approvingReviewIds.delete(id);
             }
@@ -11480,11 +11569,14 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             if (currentUser) {
                 showSyncIndicator('Saving to cloud...');
                 const cloudId = await saveImageToCloud(galleryItem);
-                if (cloudId) {
-                    galleryItem.id = cloudId;
-                    state.gallery.unshift(galleryItem);
-                    showSyncIndicator('Saved to cloud!', false);
+                if (!cloudId) {
+                    // Keep the image in Review so it isn't lost
+                    hideSyncIndicator();
+                    throw new Error('Could not save to cloud. The image is still in Review, so try again.');
                 }
+                galleryItem.id = cloudId;
+                state.gallery.unshift(galleryItem);
+                showSyncIndicator('Saved to cloud!', false);
             } else {
                 state.gallery.unshift(galleryItem);
                 if (state.gallery.length > 50) state.gallery.pop();
@@ -11509,22 +11601,24 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             const count = state.reviewItems.length;
             if (count === 0) return;
 
+            let failed = 0;
             for (const item of [...state.reviewItems]) {
-                await approveReviewItem(item.id);
+                if (await approveReviewItem(item.id) === false) failed++;
             }
-            showStatus(`Added ${count} images to gallery!`, 'success');
+            showStatus(failed ? `Added ${count - failed} of ${count} images. ${failed} could not be saved and are still in Review.` : `Added ${count} images to gallery!`, failed ? 'error' : 'success');
         }
 
         async function approveSelectedReview() {
             const selected = state.reviewItems.filter(i => i.selected);
             if (selected.length === 0) return;
 
+            let failed = 0;
             for (const item of selected) {
-                await approveReviewItem(item.id);
+                if (await approveReviewItem(item.id) === false) failed++;
             }
             state.reviewSelectMode = false;
             $('reviewSelectModeBtn').textContent = 'Select';
-            showStatus(`Added ${selected.length} images to gallery!`, 'success');
+            showStatus(failed ? `Added ${selected.length - failed} of ${selected.length} images. ${failed} could not be saved and are still in Review.` : `Added ${selected.length} images to gallery!`, failed ? 'error' : 'success');
         }
 
         function rejectSelectedReview() {
@@ -12222,6 +12316,8 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
         function renderGallery(filter = 'all') {
             const grid = $('galleryGrid');
+            // Keep collection counts in step with adds and deletes
+            renderCollections();
             let items = state.gallery;
 
             // Filter by favorites
@@ -12231,6 +12327,9 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             if (state.activeCollection) {
                 items = items.filter(i => i.collectionId === state.activeCollection);
             }
+
+            // Store current filtered items for lightbox navigation and Select All (even when empty)
+            state.currentGalleryItems = items;
 
             if (items.length === 0) {
                 let emptyMsg = 'No images yet. Start creating!';
@@ -12243,9 +12342,6 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 updateSelectionUI();
                 return;
             }
-
-            // Store current filtered items for lightbox navigation
-            state.currentGalleryItems = items;
 
             grid.innerHTML = items.map((item, i) => {
                 const collectionName = item.collectionId ?
@@ -12262,7 +12358,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                      style="cursor: ${gallerySelectMode ? 'pointer' : 'zoom-in'};">
                     <div class="select-checkbox" onclick="event.stopPropagation(); toggleGallerySelect('${item.id}')"></div>
                     <img src="${item.src}" alt="Gallery item">
-                    <button class="gallery-item-delete" onclick="event.stopPropagation(); deleteFromGallery(${realIndex})" title="Delete">×</button>
+                    <button class="gallery-item-delete" onclick="event.stopPropagation(); deleteFromGallery('${item.id}')" title="Delete">×</button>
                     <div class="gallery-item-fav" onclick="event.stopPropagation(); toggleFavorite(event, ${realIndex})">${item.favorite ? '❤️' : '🤍'}</div>
                     ${collectionName ? `<div class="gallery-item-collection">📁 ${collectionName}</div>` : ''}
                     <div class="gallery-item-overlay">
@@ -12409,16 +12505,13 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             } else {
                 Storage.setIfOffline('gallery', state.gallery);
             }
-            renderGallery();
+            renderGallery(document.querySelector('.filter-btn.active')?.dataset.filter || 'all');
         }
 
-        async function deleteFromGallery(filteredIndex) {
-            // Get the actual item from currentGalleryItems (which may be filtered)
-            const item = state.currentGalleryItems[filteredIndex];
-            if (!item) return;
-
-            // Find this item in the full gallery array by ID
-            const actualIndex = state.gallery.findIndex(g => g.id === item.id);
+        async function deleteFromGallery(itemId) {
+            // Find this item in the full gallery array by ID (positions differ when a filter or collection is active)
+            const actualIndex = state.gallery.findIndex(g => g.id === itemId);
+            const item = state.gallery[actualIndex];
             if (actualIndex === -1) return;
 
             // Confirm deletion
@@ -12962,8 +13055,14 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 }
             } catch (e) {
                 console.error(e);
-                showStatus(e.message, 'error');
-                resetResultArea();
+                if (allImages.length > 0) {
+                    // Keep the images that finished (and were paid for) before the failure
+                    displayResult(allImages);
+                    showStatus(`Generated ${allImages.length} of ${state.selectedGenerationCount} images. The rest failed: ${e.message}`, 'error');
+                } else {
+                    showStatus(e.message, 'error');
+                    resetResultArea();
+                }
             } finally {
                 submitBtn.disabled = false;
             }
@@ -13973,11 +14072,14 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
             // Only show products that have reference images
             const productsWithImages = state.products.filter(p => getProductImages(p).length > 0);
+            const previous = select.value;
 
             select.innerHTML = '<option value="">-- Select a product --</option>' +
                 productsWithImages.map(p =>
                     `<option value="${p.id}">${escapeHtml(p.name)}</option>`
                 ).join('');
+            // Keep the selection across re-renders so Mega Prompt and Enhance still use its rules
+            if (productsWithImages.some(p => String(p.id) === previous)) select.value = previous;
 
             // Show/hide the loader based on whether there are products with images
             const loader = select.closest('.product-image-loader');
@@ -13986,7 +14088,11 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             }
         }
 
+        // Bumped on every pick so a slow earlier load can't write its images over a newer one
+        let editorProductLoadSeq = 0;
+
         $('editorProductSelect')?.addEventListener('change', async (e) => {
+            const loadSeq = ++editorProductLoadSeq;
             const productId = e.target.value ? parseInt(e.target.value) : null;
 
             // If cleared, unset the active product for editor
@@ -14006,6 +14112,10 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 state.currentImage = mainImage;
                 state.originalImage = mainImage;
                 state.additionalMainImages = [];
+                // Clear the previous image's data so a failed fetch can't send the old image
+                state.currentImageBase64 = null;
+                state.currentImageMimeType = null;
+                let failedImages = 0;
 
                 // Extract base64 for first image — await if URL-based
                 if (mainImage.startsWith('data:')) {
@@ -14014,14 +14124,18 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                     state.currentImageBase64 = mainImage.split(',')[1];
                 } else {
                     const imageData = await getImageDataFromSource(mainImage);
+                    if (loadSeq !== editorProductLoadSeq) return;
                     if (imageData) {
                         state.currentImageBase64 = imageData.base64Data;
                         state.currentImageMimeType = imageData.mimeType;
+                    } else {
+                        failedImages++;
                     }
                 }
 
                 // Load remaining images as additional main images — await each
                 for (let i = 1; i < images.length; i++) {
+                    if (loadSeq !== editorProductLoadSeq) return;
                     const imgSrc = images[i];
                     if (imgSrc.startsWith('data:')) {
                         const mimeMatch = imgSrc.match(/^data:([^;]+);/);
@@ -14032,6 +14146,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                         });
                     } else {
                         const imageData = await getImageDataFromSource(imgSrc);
+                        if (loadSeq !== editorProductLoadSeq) return;
                         if (imageData) {
                             state.additionalMainImages.push({
                                 dataUrl: imgSrc,
@@ -14045,12 +14160,17 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                                 base64: null,
                                 mimeType: 'image/jpeg'
                             });
+                            failedImages++;
                         }
                     }
                 }
 
                 renderMainUploadArea();
-                showStatus(`Loaded "${product.name}" - ${images.length} image${images.length > 1 ? 's' : ''} loaded`, 'success');
+                if (failedImages) {
+                    showStatus(`Loaded "${product.name}", but ${failedImages} of ${images.length} images could not be loaded and won't be sent. Try selecting it again.`, 'error');
+                } else {
+                    showStatus(`Loaded "${product.name}" - ${images.length} image${images.length > 1 ? 's' : ''} loaded`, 'success');
+                }
             }
         });
 
@@ -14250,9 +14370,9 @@ Return ONLY the numbered prompts (1-${promptGenSettings.count}), each on its own
 
             // Add thinking_config if using a thinking model
             if (modelConfig.thinking) {
-                requestBody.generationConfig.thinking_config = {
-                    thinking_budget: modelConfig.thinking
-                };
+                // Gemini 3 takes a named thinking level; thinking tokens count toward the output limit
+                requestBody.generationConfig.thinkingConfig = { thinkingLevel: modelConfig.thinking };
+                requestBody.generationConfig.maxOutputTokens = 16384;
             }
 
             try {
@@ -14498,9 +14618,9 @@ A bulleted list of what to explicitly AVOID:
 
             // Add thinking_config if using a thinking model
             if (modelConfig.thinking) {
-                requestBody.generationConfig.thinking_config = {
-                    thinking_budget: modelConfig.thinking
-                };
+                // Gemini 3 takes a named thinking level; thinking tokens count toward the output limit
+                requestBody.generationConfig.thinkingConfig = { thinkingLevel: modelConfig.thinking };
+                requestBody.generationConfig.maxOutputTokens = 16384;
             }
 
             try {
