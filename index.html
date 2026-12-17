@@ -5496,12 +5496,15 @@
                         <label>Image Generation Model</label>
                         <select id="apiEndpoint">
                             <optgroup label="Google Gemini">
-                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image:generateContent">Gemini 3 Pro Image</option>
+                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image:generateContent">Nano Banana Pro (Gemini 3 Pro Image)</option>
                                 <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent" data-thinking="high">Gemini 3.1 Flash (Thinking - High)</option>
                                 <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent" data-thinking="high" data-output="image-text">Gemini 3.1 Flash (Thinking - High, Images + Text)</option>
                                 <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent" data-thinking="high" data-output="image-text" data-grounding="web">Gemini 3.1 Flash (Thinking - High, Images + Text, Google Search)</option>
                                 <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent" data-thinking="high" data-output="image-text" data-grounding="web-image">Gemini 3.1 Flash (Thinking - High, Images + Text, Google + Image Search)</option>
                                 <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent" data-thinking="none">Gemini 3.1 Flash (Default Thinking)</option>
+                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent" data-thinking="none">Nano Banana 3</option>
+                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent" data-thinking="high">Nano Banana 3 (Thinking - High)</option>
+                                <option value="https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent" data-thinking="high" data-output="image-text" data-grounding="web">Nano Banana 3 (Thinking - High, Images + Text, Google Search)</option>
                             </optgroup>
                             <optgroup label="OpenAI">
                                 <option value="gpt-image-2" data-provider="openai">GPT Image 2 (retires Feb 10, 2027)</option>
@@ -9468,7 +9471,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
         function getGenerationConfig(forBatch = false) {
             const endpoint = apiEndpointInput.value;
-            if (endpoint.includes('flash-image')) {
+            if (endpoint.includes('flash-image') || endpoint.includes('nano-banana-3')) {
                 // Batch API requires 'TEXT' in responseModalities and does not support thinkingConfig
                 if (forBatch) {
                     return { responseModalities: ['IMAGE', 'TEXT'] };
@@ -9625,14 +9628,23 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             return { total, imageIn, textIn, imageOut, textOut };
         }
 
+        // Standard per-image output cost by resolution, plus per-token input and text/thinking output rates
+        function getGeminiImagePricing(model) {
+            if ((model || '').includes('nano-banana-3')) {
+                return { image: { '1K': 0.0336, '2K': 0.0504, '4K': 0.113 }, inputRate: 1.5 / 1e6, outputRate: 7.5 / 1e6 };
+            }
+            if ((model || '').includes('flash')) {
+                return { image: { '1K': 0.067, '2K': 0.101, '4K': 0.151 }, inputRate: 0.25 / 1e6, outputRate: 1.5 / 1e6 };
+            }
+            return { image: { '1K': 0.134, '2K': 0.134, '4K': 0.24 }, inputRate: 2.0 / 1e6, outputRate: 12.0 / 1e6 };
+        }
+
         function estimateBatchCost(job, successCount) {
-            const isFlash = (job.model || '').includes('flash');
             const res = job.resolution || '1K';
             const count = successCount || job.requestCount || 0;
 
-            const flashImageCost = { '1K': 0.067, '2K': 0.101, '4K': 0.151 };
-            const proImageCost = { '1K': 0.134, '2K': 0.134, '4K': 0.24 };
-            const perImage = isFlash ? (flashImageCost[res] || 0.067) : (proImageCost[res] || 0.134);
+            const pricing = getGeminiImagePricing(job.model);
+            const perImage = pricing.image[res] || pricing.image['1K'];
 
             // Batch API is 50% cheaper
             const total = count * perImage * 0.5;
@@ -9641,18 +9653,10 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
         function estimateCost(usageMetadata) {
             if (!usageMetadata) return null;
-            const endpoint = apiEndpointInput.value;
-            const isFlash = endpoint.includes('flash-image');
             const res = state.selectedResolution || '1K';
-
-            // Per-image output cost by resolution
-            const flashImageCost = { '1K': 0.067, '2K': 0.101, '4K': 0.151 };
-            const proImageCost = { '1K': 0.134, '2K': 0.134, '4K': 0.24 };
-            const imageCost = isFlash ? (flashImageCost[res] || 0.067) : (proImageCost[res] || 0.134);
-
-            // Token costs (per token)
-            const inputRate = isFlash ? 0.25 / 1e6 : 2.0 / 1e6;
-            const outputRate = isFlash ? 1.5 / 1e6 : 12.0 / 1e6;
+            const pricing = getGeminiImagePricing(apiEndpointInput.value);
+            const imageCost = pricing.image[res] || pricing.image['1K'];
+            const { inputRate, outputRate } = pricing;
 
             const inputTokens = usageMetadata.promptTokenCount || 0;
             const thinkingTokens = usageMetadata.thoughtsTokenCount || 0;
