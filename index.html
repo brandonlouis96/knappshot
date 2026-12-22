@@ -5892,10 +5892,12 @@
                 </div>
                 <div class="review-toolbar">
                     <button class="review-btn" id="reviewSelectModeBtn" onclick="toggleReviewSelectMode()">Select</button>
-                    <button class="review-btn primary" id="approveAllBtn" onclick="approveAllReview()" disabled>Add All to Gallery</button>
+                    <button class="review-btn primary" id="downloadSaveAllBtn" onclick="downloadAndSaveAllReview()" title="Download every image as a ZIP, then move them to your gallery" disabled>Download All + Save to Gallery</button>
+                    <button class="review-btn" id="approveAllBtn" onclick="approveAllReview()" disabled>Add All to Gallery</button>
                     <button class="review-btn danger" id="clearReviewBtn" onclick="clearReview()" disabled>Discard All</button>
                 </div>
             </div>
+            <div class="status" id="reviewStatus" role="status" style="margin-bottom: 16px;"></div>
             <div class="review-selection-bar" id="reviewSelectionBar">
                 <span class="review-selection-count" id="reviewSelectionCount">0 selected</span>
                 <div class="review-selection-actions">
@@ -11251,8 +11253,12 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
         const reviewCountText = $('reviewCountText');
         const reviewSelectionBar = $('reviewSelectionBar');
         const reviewSelectionCount = $('reviewSelectionCount');
+        const downloadSaveAllBtn = $('downloadSaveAllBtn');
         const approveAllBtn = $('approveAllBtn');
         const clearReviewBtn = $('clearReviewBtn');
+
+        // True while "Download All + Save to Gallery" runs, so the bulk buttons stay locked between re-renders
+        let reviewBulkSaving = false;
 
         async function addToReview(imageSrc, prompt, originalImage = null, batchLabel = null, fileLabel = null) {
             const item = {
@@ -11311,8 +11317,9 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             reviewCountText.textContent = countText;
 
             // Update buttons
-            approveAllBtn.disabled = count === 0;
-            clearReviewBtn.disabled = count === 0;
+            downloadSaveAllBtn.disabled = count === 0 || reviewBulkSaving;
+            approveAllBtn.disabled = count === 0 || reviewBulkSaving;
+            clearReviewBtn.disabled = count === 0 || reviewBulkSaving;
 
             // Show/hide empty state
             if (count === 0 && activeBatchCount === 0 && state.batchJobs.length === 0) {
@@ -11559,8 +11566,11 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
         async function addReviewItemToGallery(item) {
             const id = item.id;
+            // Bulk saves can land in the same millisecond; the cloud assigns its own id below
+            let galleryId = Date.now();
+            while (state.gallery.some(g => g.id === String(galleryId))) galleryId++;
             const galleryItem = {
-                id: Date.now().toString(),
+                id: String(galleryId),
                 src: item.src,
                 prompt: item.prompt,
                 date: new Date().toISOString(),
@@ -11635,6 +11645,95 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             updateReviewUI();
         }
 
+        // ZIP review images as PNGs. Images that can't be read are returned in `failed` instead of stopping the export.
+        async function buildReviewZip(items, onProgress = () => {}) {
+            const zip = new JSZip();
+            const usedNames = new Set();
+            const added = [], failed = [];
+
+            for (let i = 0; i < items.length; i++) {
+                const item = items[i];
+                onProgress(`Preparing ${i + 1}/${items.length}...`);
+                let blob;
+                try {
+                    blob = await convertImageToBlob(item.src, 'png', 1);
+                } catch (err) {
+                    console.error('Could not read review image:', item.id, err);
+                    failed.push(item);
+                    continue;
+                }
+
+                // Two files with the same name would overwrite each other inside the ZIP
+                const base = buildReviewFilename(item, 'png').replace(/\.png$/, '');
+                let filename = `${base}.png`;
+                for (let n = 2; usedNames.has(filename.toLowerCase()); n++) filename = `${base} ${n}.png`;
+                usedNames.add(filename.toLowerCase());
+
+                zip.file(filename, blob);
+                added.push(item);
+            }
+
+            let zipBlob = null;
+            if (added.length) {
+                onProgress('Creating ZIP...');
+                // PNGs are already compressed, so just bundle them
+                zipBlob = await zip.generateAsync({ type: 'blob', compression: 'STORE' });
+            }
+
+            // Use the batch label as ZIP name if all items share the same label
+            const labels = [...new Set(items.map(i => i.batchLabel).filter(Boolean))];
+            const safeLabel = labels.length === 1 ? labels[0].replace(/[<>:"/\\|?*]+/g, '').trim() : '';
+            const zipName = safeLabel ? `${safeLabel}.zip` : `knappshot-review-${Date.now()}.zip`;
+
+            return { zipBlob, zipName, added, failed };
+        }
+
+        // The main status line is on the Editor tab, so bulk results also show here
+        function showReviewStatus(message, type) {
+            const el = $('reviewStatus');
+            el.className = 'status ' + type;
+            el.textContent = message;
+        }
+
+        async function downloadAndSaveAllReview() {
+            // Only the images here now; any that arrive while this runs stay in Review
+            const items = [...state.reviewItems];
+            if (items.length === 0 || reviewBulkSaving) return;
+
+            const originalText = downloadSaveAllBtn.textContent;
+            const setProgress = text => { downloadSaveAllBtn.textContent = text; };
+            reviewBulkSaving = true;
+            showReviewStatus('', '');
+            updateReviewUI();
+
+            try {
+                // Download first: saving to the gallery removes images from Review
+                const { zipBlob, zipName, added, failed } = await buildReviewZip(items, setProgress);
+                if (!zipBlob) throw new Error('None of the images could be read. They are still in Review.');
+                triggerDownload(zipBlob, zipName);
+
+                let saved = 0, unsaved = 0;
+                for (let i = 0; i < added.length; i++) {
+                    setProgress(`Saving ${i + 1}/${added.length}...`);
+                    if (await approveReviewItem(added[i].id) === false) unsaved++;
+                    else saved++;
+                }
+
+                const problems = [];
+                if (unsaved) problems.push(`${unsaved} could not be saved to the gallery`);
+                if (failed.length) problems.push(`${failed.length} could not be read`);
+                const summary = `Downloaded ${added.length} and saved ${saved} of ${items.length} image${items.length !== 1 ? 's' : ''}`;
+                showReviewStatus(problems.length ? `${summary}. ${problems.join(' and ')}, still in Review.` : `${summary} to gallery!`, problems.length ? 'error' : 'success');
+            } catch (err) {
+                console.error('Download and save failed:', err);
+                showReviewStatus('Download failed: ' + err.message, 'error');
+            } finally {
+                reviewBulkSaving = false;
+                downloadSaveAllBtn.textContent = originalText;
+                updateReviewUI();
+            }
+        }
+
         async function exportSelectedReview() {
             const selected = state.reviewItems.filter(i => i.selected);
             if (selected.length === 0) return;
@@ -11653,46 +11752,9 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                     triggerDownload(blob, filename);
                 } else {
                     // Multiple images — ZIP them
-                    const zip = new JSZip();
-                    const labelCounts = {};
-
-                    for (let i = 0; i < selected.length; i++) {
-                        const item = selected[i];
-                        btn.textContent = `Processing ${i + 1}/${selected.length}...`;
-                        const blob = await convertImageToBlob(item.src, 'png', 1);
-                        let filename = buildReviewFilename(item, 'png');
-
-                        // Deduplicate filenames within this export
-                        if (labelCounts[filename]) {
-                            labelCounts[filename]++;
-                            const parts = filename.split('.');
-                            const ext = parts.pop();
-                            filename = `${parts.join('.')} ${labelCounts[filename]}.${ext}`;
-                        } else {
-                            labelCounts[filename] = 1;
-                        }
-
-                        zip.file(filename, blob);
-                    }
-
-                    btn.textContent = 'Creating ZIP...';
-                    const zipBlob = await zip.generateAsync({
-                        type: 'blob',
-                        compression: 'DEFLATE',
-                        compressionOptions: { level: 6 }
-                    });
-
-                    // Use the batch label as ZIP name if all items share the same label
-                    const labels = [...new Set(selected.map(i => i.batchLabel).filter(Boolean))];
-                    const zipName = labels.length === 1
-                        ? `${labels[0].replace(/[<>:"/\\|?*]+/g, '').trim()}.zip`
-                        : `knappshot-review-${Date.now()}.zip`;
-
-                    const link = document.createElement('a');
-                    link.href = URL.createObjectURL(zipBlob);
-                    link.download = zipName;
-                    link.click();
-                    URL.revokeObjectURL(link.href);
+                    const { zipBlob, zipName, failed } = await buildReviewZip(selected, text => { btn.textContent = text; });
+                    if (failed.length) throw new Error(`${failed.length} of ${selected.length} images could not be read`);
+                    triggerDownload(zipBlob, zipName);
                 }
 
                 showStatus(`Exported ${selected.length} image${selected.length > 1 ? 's' : ''}!`, 'success');
