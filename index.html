@@ -5894,6 +5894,7 @@
                 <div class="review-toolbar">
                     <button class="review-btn" id="reviewSelectModeBtn" onclick="toggleReviewSelectMode()" title="Pick just some of the images">Select</button>
                     <button class="review-btn" id="copyAllReviewBtn" onclick="copyAllReview()" title="Copy every image so you can paste them into a document or email" disabled>Copy All</button>
+                    <button class="review-btn" id="copyAllSheetBtn" onclick="copyAllReviewAsSheet()" title="Put every image in one numbered picture, for AI chats and other apps that take one picture per paste" disabled>Copy All as 1 Picture</button>
                     <button class="review-btn primary" id="downloadSaveAllBtn" onclick="downloadAndSaveAllReview()" title="Download every image as a ZIP, then move them to your gallery" disabled>Download All + Save to Gallery</button>
                     <button class="review-btn" id="approveAllBtn" onclick="approveAllReview()" disabled>Add All to Gallery</button>
                     <button class="review-btn danger" id="clearReviewBtn" onclick="clearReview()" disabled>Discard All</button>
@@ -5905,7 +5906,8 @@
                 <div class="review-selection-actions">
                     <button class="review-btn" onclick="selectAllReview()">Select All</button>
                     <button class="review-btn" onclick="clearReviewSelection()">Clear</button>
-                    <button class="review-btn" id="copySelectedReviewBtn" onclick="copySelectedReview()">Copy Selected</button>
+                    <button class="review-btn" id="copySelectedReviewBtn" onclick="copySelectedReview()" title="Copy the selected images so you can paste them into a document or email">Copy Selected</button>
+                    <button class="review-btn" id="copySelectedSheetBtn" onclick="copySelectedReviewAsSheet()" title="Put the selected images in one numbered picture, for AI chats and other apps that take one picture per paste">Copy as 1 Picture</button>
                     <button class="review-btn" onclick="exportSelectedReview()" style="background: linear-gradient(135deg, #3b82f6, #2563eb); color: #fff;">Export to Computer</button>
                     <button class="review-btn primary" onclick="approveSelectedReview()">Add to Gallery</button>
                     <button class="review-btn danger" onclick="rejectSelectedReview()">Discard Selected</button>
@@ -11258,7 +11260,9 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
         const reviewSelectionBar = $('reviewSelectionBar');
         const reviewSelectionCount = $('reviewSelectionCount');
         const copyAllReviewBtn = $('copyAllReviewBtn');
+        const copyAllSheetBtn = $('copyAllSheetBtn');
         const copySelectedReviewBtn = $('copySelectedReviewBtn');
+        const copySelectedSheetBtn = $('copySelectedSheetBtn');
         const downloadSaveAllBtn = $('downloadSaveAllBtn');
         const approveAllBtn = $('approveAllBtn');
         const clearReviewBtn = $('clearReviewBtn');
@@ -11326,7 +11330,9 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
             // Update buttons
             copyAllReviewBtn.disabled = count === 0 || reviewCopying;
+            copyAllSheetBtn.disabled = count === 0 || reviewCopying;
             copySelectedReviewBtn.disabled = reviewCopying;
+            copySelectedSheetBtn.disabled = reviewCopying;
             downloadSaveAllBtn.disabled = count === 0 || reviewBulkSaving;
             approveAllBtn.disabled = count === 0 || reviewBulkSaving;
             clearReviewBtn.disabled = count === 0 || reviewBulkSaving;
@@ -11738,9 +11744,91 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             });
         }
 
+        // Pick the number of columns that shows the images largest inside a square of maxEdge pixels.
+        // sizes are the images' natural sizes; every image gets the same cell, with a label strip under it.
+        function planReviewSheet(sizes, maxEdge = 2400, gap = 24, label = 56) {
+            const aspect = Math.exp(sizes.reduce((sum, s) => sum + Math.log(s.width / s.height), 0) / sizes.length);
+            const largest = Math.max(...sizes.map(s => Math.max(s.width, s.height * aspect)));
+            let best = null;
+            for (let cols = 1; cols <= sizes.length; cols++) {
+                const rows = Math.ceil(sizes.length / cols);
+                const cellW = Math.floor(Math.min(
+                    (maxEdge - gap * (cols + 1)) / cols,
+                    ((maxEdge - gap * (rows + 1)) / rows - label) * aspect,
+                    largest
+                ));
+                if (!best || cellW > best.cellW) best = { cols, rows, cellW };
+            }
+            if (best.cellW < 40) throw new Error('Too many images for one picture. Select fewer and try again.');
+            const cellH = Math.max(1, Math.round(best.cellW / aspect));
+            return {
+                ...best, cellH, gap, label,
+                width: best.cols * (best.cellW + gap) + gap,
+                height: best.rows * (cellH + label + gap) + gap
+            };
+        }
+
+        // Draw the images on one numbered sheet, in the order given. Unreadable ones go to `failed`.
+        async function buildReviewSheet(items, failed, onProgress = () => {}) {
+            const loaded = [];
+            for (let i = 0; i < items.length; i++) {
+                onProgress(`Copying ${i + 1}/${items.length}...`);
+                try {
+                    const img = new Image();
+                    img.src = await reviewImageToDataUrl(items[i].src);
+                    await img.decode();
+                    loaded.push({ img, item: items[i] });
+                } catch (err) {
+                    console.error('Could not read review image:', items[i].id, err);
+                    failed.push(items[i]);
+                }
+            }
+            if (!loaded.length) throw new Error('None of the images could be read.');
+
+            const plan = planReviewSheet(loaded.map(({ img }) => ({ width: img.naturalWidth, height: img.naturalHeight })));
+            const canvas = document.createElement('canvas');
+            canvas.width = plan.width;
+            canvas.height = plan.height;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.imageSmoothingQuality = 'high';
+            ctx.textBaseline = 'middle';
+
+            loaded.forEach(({ img, item }, i) => {
+                const x = plan.gap + (i % plan.cols) * (plan.cellW + plan.gap);
+                const y = plan.gap + Math.floor(i / plan.cols) * (plan.cellH + plan.label + plan.gap);
+                const scale = Math.min(plan.cellW / img.naturalWidth, plan.cellH / img.naturalHeight);
+                const w = img.naturalWidth * scale, h = img.naturalHeight * scale;
+                ctx.drawImage(img, x + (plan.cellW - w) / 2, y + (plan.cellH - h) / 2, w, h);
+
+                // "#3 Blue hero shot": the number lets you point at an image, the name matches the exported file
+                ctx.fillStyle = '#111111';
+                ctx.font = 'bold 36px Arial, sans-serif';
+                const textY = y + plan.cellH + plan.label / 2 + 4;
+                const number = `#${i + 1}`;
+                ctx.fillText(number, x, textY);
+                const nameX = ctx.measureText(number).width + 14;
+                ctx.font = '28px Arial, sans-serif';
+                let name = item.fileLabel || '';
+                if (ctx.measureText(name).width > plan.cellW - nameX) {
+                    while (name && ctx.measureText(name + '…').width > plan.cellW - nameX) name = name.slice(0, -1);
+                    name = name && name + '…';
+                }
+                ctx.fillText(name, x + nameX, textY);
+            });
+
+            onProgress('Copying...');
+            return new Promise((resolve, reject) => canvas.toBlob(
+                blob => blob ? resolve(blob) : reject(new Error('Could not create the picture. Select fewer images and try again.')),
+                'image/png'
+            ));
+        }
+
         // Browsers allow only one real picture on the clipboard. One image is copied as a picture;
-        // several are copied as rich text that holds each image, which documents and emails can paste.
-        async function copyReviewImages(items, btn) {
+        // several are copied as rich text that holds each image, which documents and emails can paste,
+        // or with asSheet as one numbered picture, which also works in chats.
+        async function copyReviewImages(items, btn, asSheet = false) {
             if (items.length === 0 || reviewCopying) return;
 
             const originalText = btn.textContent;
@@ -11770,16 +11858,20 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 }
                 btn.textContent = 'Copying...';
                 // Hand over promises: Safari refuses the copy if the write starts after an await
-                await navigator.clipboard.write([new ClipboardItem(items.length === 1
-                    ? { 'image/png': convertImageToBlob(items[0].src, 'png', 1) }
-                    : { 'text/html': buildHtml() })]);
+                let data;
+                if (items.length === 1) data = { 'image/png': convertImageToBlob(items[0].src, 'png', 1) };
+                else if (asSheet) data = { 'image/png': buildReviewSheet(items, failed, text => { btn.textContent = text; }) };
+                else data = { 'text/html': buildHtml() };
+                await navigator.clipboard.write([new ClipboardItem(data)]);
 
                 if (items.length === 1) {
                     showReviewStatus('Copied 1 image. Paste it anywhere that takes pictures.', 'success');
                 } else if (failed.length) {
                     showReviewStatus(`Copied ${items.length - failed.length} of ${items.length} images. ${failed.length} could not be read.`, 'error');
+                } else if (asSheet) {
+                    showReviewStatus(`Copied ${items.length} images as 1 numbered picture. Paste it into any chat or app that takes pictures.`, 'success');
                 } else {
-                    showReviewStatus(`Copied ${items.length} images. Paste them into a document or email. Apps that take one picture at a time need them copied one by one.`, 'success');
+                    showReviewStatus(`Copied ${items.length} images. Paste them into a document or email. For chats, use Copy as 1 Picture.`, 'success');
                 }
             } catch (err) {
                 console.error('Copy images failed:', err);
@@ -11797,6 +11889,14 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
         function copySelectedReview() {
             return copyReviewImages(state.reviewItems.filter(i => i.selected), copySelectedReviewBtn);
+        }
+
+        function copyAllReviewAsSheet() {
+            return copyReviewImages([...state.reviewItems], copyAllSheetBtn, true);
+        }
+
+        function copySelectedReviewAsSheet() {
+            return copyReviewImages(state.reviewItems.filter(i => i.selected), copySelectedSheetBtn, true);
         }
 
         async function downloadAndSaveAllReview() {
