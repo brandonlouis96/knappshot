@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 // Exercise the actual inline app functions with a fake clipboard.
 const source = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
-const functions = ['reviewImageToDataUrl', 'planReviewSheet', 'buildReviewSheet', 'copyReviewImages', 'copyAllReview', 'copySelectedReview', 'copyAllReviewAsSheet', 'copySelectedReviewAsSheet', 'toggleReviewItemSelection', 'handleReviewImageClick', 'clearReviewSelection'].map(name => {
+const functions = ['reviewImageToDataUrl', 'planReviewSheet', 'buildReviewSheet', 'copyReviewImages', 'copyAllReview', 'copySelectedReview', 'copyAllReviewAsSheet', 'copySelectedReviewAsSheet', 'toggleReviewItemSelection', 'clearReviewSelection'].map(name => {
     const match = source.match(new RegExp(`^        (?:async )?function ${name}\\([\\s\\S]*?^        }`, 'm'));
     assert.ok(match, `Missing app function ${name}`);
     return match[0];
@@ -15,7 +15,7 @@ const functions = ['reviewImageToDataUrl', 'planReviewSheet', 'buildReviewSheet'
 const png = name => `data:image/png;base64,${name}`;
 
 function harness(items) {
-    const writes = [], statuses = [], opened = [], drawn = [], texts = [];
+    const writes = [], statuses = [], drawn = [], texts = [];
     const selectBtn = { textContent: 'Select' };
     const app = {
         state: { reviewSelectMode: false, reviewItems: items.map((item, i) => ({ id: `r${i}`, src: png(`img${i}`), selected: false, ...item })) },
@@ -41,14 +41,13 @@ function harness(items) {
             writes.push({ type, content: typeof blob === 'string' ? blob : await blob.text() });
         } } },
         convertImageToBlob: async src => { if (src.includes('broken')) throw new Error('Failed to load image'); return src; },
-        openReviewLightbox: id => opened.push(id),
         showReviewStatus: (message, type) => statuses.push({ message, type }),
         updateReviewUI() {},
         $: () => selectBtn
     };
     vm.createContext(app);
     vm.runInContext(functions, app);
-    return { app, writes, statuses, opened, selectBtn, drawn, texts };
+    return { app, writes, statuses, selectBtn, drawn, texts };
 }
 
 test('Copy All puts every image in one copy, in the order shown, and keeps them in Review', async () => {
@@ -92,18 +91,19 @@ test('failed copies are reported and unlock the buttons', async () => {
     assert.equal(app.reviewCopying, false);
 });
 
-test('ticking a box starts Select mode, where clicking an image picks it instead of opening it', () => {
-    const { app, opened, selectBtn } = harness([{}, {}]);
-    app.handleReviewImageClick('r0');
-    assert.deepEqual(opened, ['r0']);
+test('ticking a box starts Select mode and Clear unticks everything', () => {
+    const { app, selectBtn } = harness([{}, {}]);
     app.toggleReviewItemSelection('r0');
     assert.equal(app.state.reviewSelectMode, true);
     assert.equal(selectBtn.textContent, 'Cancel');
-    app.handleReviewImageClick('r1');
-    assert.equal(opened.length, 1);
+    app.toggleReviewItemSelection('r1');
     assert.deepEqual(app.state.reviewItems.map(i => i.selected), [true, true]);
     app.clearReviewSelection();
     assert.deepEqual(app.state.reviewItems.map(i => i.selected), [false, false]);
+});
+
+test('clicking a review image always opens the large view', () => {
+    assert.match(source, /<img class="review-item-image"[^>]*onclick="openReviewLightbox\(/);
 });
 
 test('Copy as 1 Picture draws the chosen images on one numbered picture', async () => {

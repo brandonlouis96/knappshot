@@ -4105,8 +4105,8 @@
             position: absolute;
             top: 10px;
             left: 10px;
-            width: 22px;
-            height: 22px;
+            width: 28px;
+            height: 28px;
             border: 2px solid rgba(255, 255, 255, 0.6);
             border-radius: 6px;
             background: rgba(0, 0, 0, 0.3);
@@ -4119,6 +4119,13 @@
             font-size: 0.8rem;
             transition: all 0.2s ease;
             z-index: 2;
+        }
+
+        /* Larger click area, so near misses don't open the large view */
+        .review-item-checkbox::before {
+            content: '';
+            position: absolute;
+            inset: -12px;
         }
 
         .review-item.selected .review-item-checkbox {
@@ -4144,6 +4151,7 @@
         }
 
         .review-item-overlay {
+            pointer-events: none; /* clicks on the text open the large view */
             position: absolute;
             bottom: 0;
             left: 0;
@@ -4170,6 +4178,7 @@
         }
 
         .review-item-actions {
+            pointer-events: auto;
             display: flex;
             gap: 6px;
         }
@@ -11387,7 +11396,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 return `
                     <div class="review-item ${item.selected ? 'selected' : ''}" data-id="${item.id}">
                         <div class="review-item-checkbox" onclick="toggleReviewItemSelection('${item.id}')">${item.selected ? '✓' : ''}</div>
-                        <img class="review-item-image" src="${item.src}" alt="Review item" onclick="handleReviewImageClick('${item.id}')" onerror="handleReviewImageError(this, '${item.id}')">
+                        <img class="review-item-image" src="${item.src}" alt="Review item" onclick="openReviewLightbox('${item.id}')" onerror="handleReviewImageError(this, '${item.id}')">
                         <div class="review-item-overlay">
                             <div class="review-item-prompt">${item.prompt || 'No prompt'}</div>
                             <div class="review-item-date">${dateStr}</div>
@@ -11526,12 +11535,6 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 }
                 updateReviewUI();
             }
-        }
-
-        // In Select mode a click anywhere on the image picks it; otherwise it opens the large view
-        function handleReviewImageClick(id) {
-            if (state.reviewSelectMode) toggleReviewItemSelection(id);
-            else openReviewLightbox(id);
         }
 
         function toggleReviewSelectMode() {
