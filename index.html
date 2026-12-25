@@ -4602,6 +4602,7 @@
 
         .review-selection-actions {
             display: flex;
+            flex-wrap: wrap;
             gap: 8px;
         }
 
@@ -5891,7 +5892,8 @@
                     <span class="review-count-text" id="reviewCountText">0 images pending review</span>
                 </div>
                 <div class="review-toolbar">
-                    <button class="review-btn" id="reviewSelectModeBtn" onclick="toggleReviewSelectMode()">Select</button>
+                    <button class="review-btn" id="reviewSelectModeBtn" onclick="toggleReviewSelectMode()" title="Pick just some of the images">Select</button>
+                    <button class="review-btn" id="copyAllReviewBtn" onclick="copyAllReview()" title="Copy every image so you can paste them into a document or email" disabled>Copy All</button>
                     <button class="review-btn primary" id="downloadSaveAllBtn" onclick="downloadAndSaveAllReview()" title="Download every image as a ZIP, then move them to your gallery" disabled>Download All + Save to Gallery</button>
                     <button class="review-btn" id="approveAllBtn" onclick="approveAllReview()" disabled>Add All to Gallery</button>
                     <button class="review-btn danger" id="clearReviewBtn" onclick="clearReview()" disabled>Discard All</button>
@@ -5902,6 +5904,8 @@
                 <span class="review-selection-count" id="reviewSelectionCount">0 selected</span>
                 <div class="review-selection-actions">
                     <button class="review-btn" onclick="selectAllReview()">Select All</button>
+                    <button class="review-btn" onclick="clearReviewSelection()">Clear</button>
+                    <button class="review-btn" id="copySelectedReviewBtn" onclick="copySelectedReview()">Copy Selected</button>
                     <button class="review-btn" onclick="exportSelectedReview()" style="background: linear-gradient(135deg, #3b82f6, #2563eb); color: #fff;">Export to Computer</button>
                     <button class="review-btn primary" onclick="approveSelectedReview()">Add to Gallery</button>
                     <button class="review-btn danger" onclick="rejectSelectedReview()">Discard Selected</button>
@@ -11253,12 +11257,16 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
         const reviewCountText = $('reviewCountText');
         const reviewSelectionBar = $('reviewSelectionBar');
         const reviewSelectionCount = $('reviewSelectionCount');
+        const copyAllReviewBtn = $('copyAllReviewBtn');
+        const copySelectedReviewBtn = $('copySelectedReviewBtn');
         const downloadSaveAllBtn = $('downloadSaveAllBtn');
         const approveAllBtn = $('approveAllBtn');
         const clearReviewBtn = $('clearReviewBtn');
 
         // True while "Download All + Save to Gallery" runs, so the bulk buttons stay locked between re-renders
         let reviewBulkSaving = false;
+        // True while images are being put on the clipboard
+        let reviewCopying = false;
 
         async function addToReview(imageSrc, prompt, originalImage = null, batchLabel = null, fileLabel = null) {
             const item = {
@@ -11317,6 +11325,8 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             reviewCountText.textContent = countText;
 
             // Update buttons
+            copyAllReviewBtn.disabled = count === 0 || reviewCopying;
+            copySelectedReviewBtn.disabled = reviewCopying;
             downloadSaveAllBtn.disabled = count === 0 || reviewBulkSaving;
             approveAllBtn.disabled = count === 0 || reviewBulkSaving;
             clearReviewBtn.disabled = count === 0 || reviewBulkSaving;
@@ -11371,7 +11381,7 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
                 return `
                     <div class="review-item ${item.selected ? 'selected' : ''}" data-id="${item.id}">
                         <div class="review-item-checkbox" onclick="toggleReviewItemSelection('${item.id}')">${item.selected ? '✓' : ''}</div>
-                        <img class="review-item-image" src="${item.src}" alt="Review item" onclick="openReviewLightbox('${item.id}')" onerror="handleReviewImageError(this, '${item.id}')">
+                        <img class="review-item-image" src="${item.src}" alt="Review item" onclick="handleReviewImageClick('${item.id}')" onerror="handleReviewImageError(this, '${item.id}')">
                         <div class="review-item-overlay">
                             <div class="review-item-prompt">${item.prompt || 'No prompt'}</div>
                             <div class="review-item-date">${dateStr}</div>
@@ -11503,8 +11513,19 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             const item = state.reviewItems.find(i => i.id === id);
             if (item) {
                 item.selected = !item.selected;
+                // Ticking a box outside Select mode starts it, so the actions for the selection show up
+                if (item.selected && !state.reviewSelectMode) {
+                    state.reviewSelectMode = true;
+                    $('reviewSelectModeBtn').textContent = 'Cancel';
+                }
                 updateReviewUI();
             }
+        }
+
+        // In Select mode a click anywhere on the image picks it; otherwise it opens the large view
+        function handleReviewImageClick(id) {
+            if (state.reviewSelectMode) toggleReviewItemSelection(id);
+            else openReviewLightbox(id);
         }
 
         function toggleReviewSelectMode() {
@@ -11526,6 +11547,11 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
 
         function selectAllReview() {
             state.reviewItems.forEach(i => i.selected = true);
+            updateReviewUI();
+        }
+
+        function clearReviewSelection() {
+            state.reviewItems.forEach(i => i.selected = false);
             updateReviewUI();
         }
 
@@ -11693,6 +11719,84 @@ Important: The Tech Specs section MUST use this exact aspect ratio.`;
             const el = $('reviewStatus');
             el.className = 'status ' + type;
             el.textContent = message;
+        }
+
+        // PNG and JPEG images go into the copy untouched; anything else becomes a PNG
+        async function reviewImageToDataUrl(src) {
+            if (/^data:image\/(png|jpeg);base64,/.test(src)) {
+                const img = new Image();
+                img.src = src;
+                await img.decode(); // throws if the image is damaged
+                return src;
+            }
+            const blob = await convertImageToBlob(src, 'png', 1);
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(reader.error);
+                reader.readAsDataURL(blob);
+            });
+        }
+
+        // Browsers allow only one real picture on the clipboard. One image is copied as a picture;
+        // several are copied as rich text that holds each image, which documents and emails can paste.
+        async function copyReviewImages(items, btn) {
+            if (items.length === 0 || reviewCopying) return;
+
+            const originalText = btn.textContent;
+            const failed = [];
+            reviewCopying = true;
+            showReviewStatus('', '');
+            updateReviewUI();
+
+            const buildHtml = async () => {
+                const parts = [];
+                for (let i = 0; i < items.length; i++) {
+                    btn.textContent = `Copying ${i + 1}/${items.length}...`;
+                    try {
+                        parts.push(`<p><img src="${await reviewImageToDataUrl(items[i].src)}"></p>`);
+                    } catch (err) {
+                        console.error('Could not read review image:', items[i].id, err);
+                        failed.push(items[i]);
+                    }
+                }
+                if (!parts.length) throw new Error('None of the images could be read.');
+                return new Blob(parts, { type: 'text/html' });
+            };
+
+            try {
+                if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+                    throw new Error('This browser cannot copy images. Use Export to Computer instead.');
+                }
+                btn.textContent = 'Copying...';
+                // Hand over promises: Safari refuses the copy if the write starts after an await
+                await navigator.clipboard.write([new ClipboardItem(items.length === 1
+                    ? { 'image/png': convertImageToBlob(items[0].src, 'png', 1) }
+                    : { 'text/html': buildHtml() })]);
+
+                if (items.length === 1) {
+                    showReviewStatus('Copied 1 image. Paste it anywhere that takes pictures.', 'success');
+                } else if (failed.length) {
+                    showReviewStatus(`Copied ${items.length - failed.length} of ${items.length} images. ${failed.length} could not be read.`, 'error');
+                } else {
+                    showReviewStatus(`Copied ${items.length} images. Paste them into a document or email. Apps that take one picture at a time need them copied one by one.`, 'success');
+                }
+            } catch (err) {
+                console.error('Copy images failed:', err);
+                showReviewStatus('Copy failed: ' + err.message, 'error');
+            } finally {
+                reviewCopying = false;
+                btn.textContent = originalText;
+                updateReviewUI();
+            }
+        }
+
+        function copyAllReview() {
+            return copyReviewImages([...state.reviewItems], copyAllReviewBtn);
+        }
+
+        function copySelectedReview() {
+            return copyReviewImages(state.reviewItems.filter(i => i.selected), copySelectedReviewBtn);
         }
 
         async function downloadAndSaveAllReview() {
